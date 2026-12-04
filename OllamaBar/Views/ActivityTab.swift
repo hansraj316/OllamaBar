@@ -81,7 +81,8 @@ private struct ActivityRow: View {
                         .font(.system(size: 12, weight: .semibold))
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    Chip(text: record.clientApp)
+                    Chip(text: record.source, tint: record.agent == nil ? .secondary : Theme.input)
+                        .help(record.agent == nil ? record.clientApp : "\(record.source) via \(record.clientApp)")
                 }
                 HStack(spacing: 4) {
                     Text(endpointLabel)

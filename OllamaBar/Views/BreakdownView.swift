@@ -4,9 +4,12 @@ struct BreakdownView: View {
     @Environment(AppViewModel.self) var vm
 
     private var rows: [(name: String, tokens: TokenPair)] {
-        let data = vm.breakdownMode == .byModel
-            ? vm.usageStore.breakdownByModel(in: vm.breakdownRange)
-            : vm.usageStore.breakdownByApp(in: vm.breakdownRange)
+        let data: [(name: String, tokens: TokenPair)]
+        switch vm.breakdownMode {
+        case .byModel:  data = vm.usageStore.breakdownByModel(in: vm.breakdownRange)
+        case .byApp:    data = vm.usageStore.breakdownByApp(in: vm.breakdownRange)
+        case .bySource: data = vm.usageStore.breakdownBySource(in: vm.breakdownRange)
+        }
         guard data.count > 5 else { return data }
         let top5 = Array(data.prefix(5))
         let restTokens = data.dropFirst(5).reduce(TokenPair(prompt: 0, eval: 0)) {
@@ -26,11 +29,12 @@ struct BreakdownView: View {
                 )) {
                     Text("Model").tag(AppViewModel.BreakdownMode.byModel)
                     Text("App").tag(AppViewModel.BreakdownMode.byApp)
+                    Text("Agent").tag(AppViewModel.BreakdownMode.bySource)
                 }
                 .pickerStyle(.segmented)
                 .controlSize(.mini)
                 .labelsHidden()
-                .frame(width: 110)
+                .frame(width: 160)
             }
 
             HStack(spacing: 4) {

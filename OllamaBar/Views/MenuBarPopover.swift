@@ -23,6 +23,7 @@ struct MenuBarPopover: View {
     private var content: some View {
         switch vm.selectedTab {
         case .overview: OverviewTab()
+        case .agents:   AgentsTab()
         case .models:   ModelsTab()
         case .activity: ActivityTab()
         case .settings: SettingsView()
@@ -80,13 +81,18 @@ private struct TabBar: View {
                 Button {
                     withAnimation(.snappy(duration: 0.22)) { vm.selectedTab = tab }
                 } label: {
+                    // Five tabs don't fit 380 pt with every label, so only the selected one has text.
                     HStack(spacing: 5) {
-                        Image(systemName: tab.symbol).font(.system(size: 10.5, weight: .semibold))
-                        Text(tab.rawValue).font(.system(size: 11.5, weight: selected ? .semibold : .medium))
+                        Image(systemName: tab.symbol).font(.system(size: 11, weight: .semibold))
+                        if selected {
+                            Text(tab.rawValue).font(.system(size: 11.5, weight: .semibold))
+                                .fixedSize()
+                        }
                     }
                     .foregroundStyle(selected ? Color.primary : Color.secondary)
                     .padding(.vertical, 6)
-                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 8)
+                    .frame(maxWidth: selected ? nil : .infinity)
                     .background {
                         if selected {
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -97,6 +103,7 @@ private struct TabBar: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .help(tab.rawValue)
             }
         }
         .padding(3)

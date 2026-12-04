@@ -15,13 +15,14 @@ final class ProxyConnection: NSObject {
     private let targetURL: URL
     private let budgetSnapshot: BudgetSnapshot
     private let onRecord: ((UsageRecord) -> Void)?
-    private let onBlocked: (() -> Void)?
+    private let onBlocked: ((BlockEvent) -> Void)?
 
     private var accumulatedRequest = Data()
     private var method = "POST"
     private var path = "/api/generate"
     private var headers: [(name: String, value: String)] = []
     private var clientApp = "Unknown"
+    private var requestInfo: RequestInfo?
     private var startedAt = Date()
 
     private var session: URLSession?
@@ -37,7 +38,7 @@ final class ProxyConnection: NSObject {
 
     init(connection: NWConnection, targetURL: URL,
          budgetSnapshot: BudgetSnapshot, onRecord: ((UsageRecord) -> Void)?,
-         onBlocked: (() -> Void)? = nil) {
+         onBlocked: ((BlockEvent) -> Void)? = nil) {
         self.connection = connection
         self.targetURL = targetURL
         self.budgetSnapshot = budgetSnapshot
@@ -111,9 +112,13 @@ final class ProxyConnection: NSObject {
         parseHead(String(data: headData, encoding: .utf8) ?? "")
         startedAt = Date()
 
-        if BudgetPolicy.shouldBlock(budgetSnapshot, method: method, path: path) {
-            onBlocked?()
-            sendAndClose(status: 429, body: #"{"error":"Daily token budget exceeded"}"#)
+        let info = RequestInspector.inspect(headers: headers, body: body, path: path)
+        requestInfo = info
+        let source = info.agent ?? clientApp
+        if case let .block(reason, retryAfter) = BudgetPolicy.decide(budgetSnapshot, method: method,
+                                                                    path: path, source: source) {
+            onBlocked?(BlockEvent(source: source, reason: reason))
+            sendAndClose(status: 429, body: Self.errorBody(reason), retryAfter: retryAfter)
             return
         }
         forward(body: body)
@@ -188,12 +193,20 @@ final class ProxyConnection: NSObject {
         }
     }
 
-    private func sendAndClose(status: Int, body: String) {
+    /// `{"error": message}`, escaped properly whatever the message contains.
+    private static func errorBody(_ message: String) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: ["error": message]),
+              let text = String(data: data, encoding: .utf8) else { return #"{"error":"Request refused"}"# }
+        return text
+    }
+
+    private func sendAndClose(status: Int, body: String, retryAfter: Int? = nil) {
         let payload = Data(body.utf8)
-        let head = "HTTP/1.1 \(status) \(Self.reasonPhrase(status))\r\n"
+        var head = "HTTP/1.1 \(status) \(Self.reasonPhrase(status))\r\n"
             + "Content-Type: application/json\r\n"
             + "Content-Length: \(payload.count)\r\n"
-            + "Connection: close\r\n\r\n"
+        if let retryAfter { head += "Retry-After: \(retryAfter)\r\n" }
+        head += "Connection: close\r\n\r\n"
         var response = Data(head.utf8)
         response.append(payload)
         connection.send(content: response, completion: .contentProcessed { [weak self] _ in
@@ -259,7 +272,10 @@ extension ProxyConnection: URLSessionDataDelegate {
                 cachedPromptTokens: tokens.cachedPromptTokens,
                 loadDurationNs: tokens.loadDurationNs,
                 promptEvalDurationNs: tokens.promptEvalDurationNs,
-                evalDurationNs: tokens.evalDurationNs
+                evalDurationNs: tokens.evalDurationNs,
+                agent: requestInfo?.agent,
+                estimatedPromptTokens: requestInfo?.estimatedPromptTokens,
+                fingerprint: requestInfo?.fingerprint
             )
             let onRecord = self.onRecord
             DispatchQueue.main.async { onRecord?(record) }

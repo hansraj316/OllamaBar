@@ -1,12 +1,27 @@
 import Foundation
 import Network
 
+/// A request the proxy refused, and why.
+struct BlockEvent: Equatable {
+    let source: String
+    let reason: String
+}
+
 final class ProxyServer {
     var onRecord: ((UsageRecord) -> Void)?
-    var onBlocked: (() -> Void)?
+    var onBlocked: ((BlockEvent) -> Void)?
     var onError: ((ProxyError) -> Void)?
     var onReady: (() -> Void)?
-    var budgetSnapshot = BudgetSnapshot(dailyBudgetTokens: 0, todayTotalTokens: 0, budgetMode: .soft)
+
+    /// Written on the main actor, read by every new connection on the listener's queue. The lock
+    /// matters now that the snapshot holds dictionaries: copying one while another thread
+    /// replaces it could crash.
+    var budgetSnapshot: BudgetSnapshot {
+        get { snapshotLock.withLock { snapshot } }
+        set { snapshotLock.withLock { snapshot = newValue } }
+    }
+    private var snapshot = BudgetSnapshot(dailyBudgetTokens: 0, todayTotalTokens: 0, budgetMode: .soft)
+    private let snapshotLock = NSLock()
 
     private let port: NWEndpoint.Port
     private let targetURL: URL

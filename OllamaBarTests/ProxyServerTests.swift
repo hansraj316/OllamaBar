@@ -241,6 +241,79 @@ final class ProxyServerTests: XCTestCase {
         XCTAssertEqual(receivedRecord?.evalTokens, 7)
         XCTAssertEqual(receivedRecord?.clientApp, "Codex")
     }
+
+    func test_namedAgentIsRecordedWithFingerprintAndEstimate() async throws {
+        let mockBody = #"{"model":"m","done":true,"prompt_eval_count":12,"eval_count":3}"#
+        let mockServer = MockHTTPServer(port: 19451, responseBody: mockBody)
+        try await mockServer.startAndWaitReady()
+        defer { mockServer.stop() }
+
+        let proxy = ProxyServer(port: 19452, targetURL: URL(string: "http://127.0.0.1:19451")!)
+        var receivedRecord: UsageRecord?
+        proxy.onRecord = { receivedRecord = $0 }
+        try await proxy.startAndWaitReady()
+        defer { proxy.stop() }
+
+        var req = URLRequest(url: URL(string: "http://127.0.0.1:19452/api/chat")!)
+        req.httpMethod = "POST"
+        req.httpBody = #"{"model":"m","messages":[{"role":"user","content":"abcdefgh"}]}"#.data(using: .utf8)
+        req.setValue("Bearer ob-aditya", forHTTPHeaderField: "Authorization")
+        _ = try await session.data(for: req)
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        XCTAssertEqual(receivedRecord?.agent, "aditya")
+        XCTAssertEqual(receivedRecord?.source, "aditya")
+        XCTAssertEqual(receivedRecord?.estimatedPromptTokens, 2)
+        XCTAssertEqual(receivedRecord?.fingerprint?.count, 16)
+    }
+
+    func test_pausedAgentIsRefusedButOthersPassThrough() async throws {
+        let mockServer = MockHTTPServer(port: 19453, responseBody: #"{"model":"m","done":true,"prompt_eval_count":1,"eval_count":1}"#)
+        try await mockServer.startAndWaitReady()
+        defer { mockServer.stop() }
+
+        let proxy = ProxyServer(port: 19454, targetURL: URL(string: "http://127.0.0.1:19453")!)
+        proxy.budgetSnapshot = BudgetSnapshot(dailyBudgetTokens: 0, todayTotalTokens: 0, budgetMode: .soft,
+                                              paused: ["aditya"])
+        var blocked: [BlockEvent] = []
+        proxy.onBlocked = { blocked.append($0) }
+        try await proxy.startAndWaitReady()
+        defer { proxy.stop() }
+
+        func send(agent: String) async throws -> Int {
+            var req = URLRequest(url: URL(string: "http://127.0.0.1:19454/api/generate")!)
+            req.httpMethod = "POST"
+            req.httpBody = "{}".data(using: .utf8)
+            req.setValue(agent, forHTTPHeaderField: "X-OllamaBar-Agent")
+            let (_, response) = try await session.data(for: req)
+            return (response as? HTTPURLResponse)?.statusCode ?? 0
+        }
+        let pausedStatus = try await send(agent: "aditya")
+        let otherStatus = try await send(agent: "dhruva")
+        XCTAssertEqual(pausedStatus, 429)
+        XCTAssertEqual(otherStatus, 200)
+        XCTAssertEqual(blocked.first?.source, "aditya")
+    }
+
+    func test_rateLimitedAgentGetsRetryAfter() async throws {
+        let proxy = ProxyServer(port: 19455, targetURL: URL(string: "http://127.0.0.1:11434")!)
+        proxy.budgetSnapshot = BudgetSnapshot(
+            dailyBudgetTokens: 0, todayTotalTokens: 0, budgetMode: .soft,
+            sourceLastMinute: ["dhruva": 9000],
+            rules: ["dhruva": AgentRule(name: "dhruva", tokensPerMinute: 4000)])
+        try await proxy.startAndWaitReady()
+        defer { proxy.stop() }
+
+        var req = URLRequest(url: URL(string: "http://127.0.0.1:19455/v1/chat/completions")!)
+        req.httpMethod = "POST"
+        req.httpBody = "{}".data(using: .utf8)
+        req.setValue("Bearer ob-dhruva", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await session.data(for: req)
+        let http = response as? HTTPURLResponse
+        XCTAssertEqual(http?.statusCode, 429)
+        XCTAssertEqual(http?.value(forHTTPHeaderField: "Retry-After"), "60")
+        XCTAssertTrue(String(data: data, encoding: .utf8)?.contains("tokens per minute") == true)
+    }
 }
 
 // MARK: - ProxyServer async start helper

@@ -16,6 +16,8 @@ final class UsageStore {
     private(set) var daily: [Date: UsageRollup]
     /// Totals across everything ever recorded, including requests older than the window.
     private(set) var allTime: UsageRollup
+    /// Every agent name ever seen, to tell named agents from app-only sources.
+    private(set) var namedAgents: Set<String>
 
     static let recentDays = 7
     static let recentMinimum = 200
@@ -41,6 +43,7 @@ final class UsageStore {
         self.recent = sorted
         self.daily = daily
         self.allTime = allTime
+        self.namedAgents = Set(sorted.compactMap(\.agent))
         self.persistence = persistence
         self.database = database
     }
@@ -57,8 +60,10 @@ final class UsageStore {
                                       to: calendar.startOfDay(for: Date())) ?? .distantPast
         var daily: [Date: UsageRollup] = [:]
         var allTime = UsageRollup()
+        var agents = Set<String>()
         for row in database.rollups() {
             let source = row.agent ?? row.clientApp
+            if let agent = row.agent { agents.insert(agent) }
             allTime.add(model: row.model, app: row.clientApp, source: source,
                         prompt: row.promptTokens, eval: row.evalTokens, requests: row.requests)
             if row.day >= dayCutoff {
@@ -69,6 +74,7 @@ final class UsageStore {
         }
         self.daily = daily
         self.allTime = allTime
+        self.namedAgents = agents
 
         let since = Date().addingTimeInterval(-Double(Self.recentDays) * 86_400)
         recent = database.records(since: since, minimumCount: Self.recentMinimum)
@@ -96,6 +102,7 @@ final class UsageStore {
         }
         allTime.add(record)
         daily[Calendar.current.startOfDay(for: record.timestamp), default: UsageRollup()].add(record)
+        if let agent = record.agent { namedAgents.insert(agent) }
         database?.insert(record)
         pruneIfNeeded()
     }
@@ -104,6 +111,7 @@ final class UsageStore {
         recent = []
         daily = [:]
         allTime = UsageRollup()
+        namedAgents = []
         todayCache = nil
         database?.deleteAll()
     }
@@ -170,6 +178,15 @@ final class UsageStore {
     /// Tokens used since a point inside the recent window.
     func tokens(since date: Date) -> Int {
         recent[firstRecentIndex(atOrAfter: date)...].reduce(0) { $0 + $1.totalTokens }
+    }
+
+    /// Tokens per source (agent, or app) since a point inside the recent window.
+    func tokensBySource(since date: Date) -> [String: Int] {
+        var result: [String: Int] = [:]
+        for record in recent[firstRecentIndex(atOrAfter: date)...] {
+            result[record.source, default: 0] += record.totalTokens
+        }
+        return result
     }
 
     /// Rolling last 60 minutes.

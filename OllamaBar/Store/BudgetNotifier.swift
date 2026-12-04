@@ -36,6 +36,15 @@ final class BudgetNotifier {
         }
     }
 
+    /// Runaway alerts are on whenever runaway detection is, independent of budget alerts.
+    func notifyRunaway(source: String, repeats: Int, paused: Bool) {
+        guard isAvailable else { return }
+        requestAuthorization()
+        post(title: paused ? "Paused \(source): it was stuck in a loop" : "\(source) looks stuck in a loop",
+             body: "It sent the same request \(repeats) times in 2 minutes."
+                + (paused ? " Resume it from the Agents tab." : ""))
+    }
+
     private func post(title: String, body: String) {
         let content = UNMutableNotificationContent()
         content.title = title
