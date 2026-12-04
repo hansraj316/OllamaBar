@@ -2,6 +2,23 @@ import Foundation
 
 enum BudgetMode: String, Codable, CaseIterable { case soft, hard }
 
+/// What OllamaBar does when an agent sends the same request over and over.
+enum RunawayAction: String, Codable, CaseIterable {
+    case off, notify, pause
+}
+
+/// Limits for one source: a named agent, or a client app when requests name no agent.
+struct AgentRule: Codable, Equatable, Identifiable {
+    var name: String
+    /// Tokens per day before requests are refused. 0 means no limit.
+    var dailyTokenLimit: Int = 0
+    /// Tokens per rolling minute before requests are refused. 0 means no limit.
+    var tokensPerMinute: Int = 0
+
+    var id: String { name }
+    var hasLimits: Bool { dailyTokenLimit > 0 || tokensPerMinute > 0 }
+}
+
 struct Settings: Codable, Equatable {
     var proxyPort: Int = 11435
     var targetURL: String = "http://localhost:11434"
@@ -12,6 +29,10 @@ struct Settings: Codable, Equatable {
     var notifyOnBudget: Bool = false
     var showTokensInMenuBar: Bool = true
     var showEdgeGauges: Bool = false
+    var agentRules: [AgentRule] = []
+    /// Sources whose generation requests are refused until resumed.
+    var pausedSources: [String] = []
+    var runawayAction: RunawayAction = .notify
 
     init() {}
 
@@ -19,6 +40,7 @@ struct Settings: Codable, Equatable {
         case proxyPort, targetURL, dailyBudgetTokens, budgetMode
         case costPer1kInputTokens, costPer1kOutputTokens
         case notifyOnBudget, showTokensInMenuBar, showEdgeGauges
+        case agentRules, pausedSources, runawayAction
     }
 
     /// Tolerant decoding: settings files written by older versions lack the newer keys,
@@ -35,5 +57,8 @@ struct Settings: Codable, Equatable {
         notifyOnBudget        = try c.decodeIfPresent(Bool.self,       forKey: .notifyOnBudget)        ?? d.notifyOnBudget
         showTokensInMenuBar   = try c.decodeIfPresent(Bool.self,       forKey: .showTokensInMenuBar)   ?? d.showTokensInMenuBar
         showEdgeGauges        = try c.decodeIfPresent(Bool.self,       forKey: .showEdgeGauges)        ?? d.showEdgeGauges
+        agentRules            = (try? c.decodeIfPresent([AgentRule].self, forKey: .agentRules)) ?? d.agentRules
+        pausedSources         = (try? c.decodeIfPresent([String].self,  forKey: .pausedSources))  ?? d.pausedSources
+        runawayAction         = (try? c.decodeIfPresent(RunawayAction.self, forKey: .runawayAction)) ?? d.runawayAction
     }
 }

@@ -18,6 +18,11 @@ final class AppViewModel {
     var isBudgetWarning = false
     var isBudgetExceeded = false
     var blockedRequestCount = 0
+    /// Refused requests per source since launch, and the most recent reason.
+    var blockedBySource: [String: Int] = [:]
+    var lastBlock: BlockEvent?
+    /// Sources flagged as stuck in a loop, newest first.
+    var runawayAlerts: [RunawayAlert] = []
 
     var selectedTab: Tab = .overview
     var breakdownMode: BreakdownMode = .byModel
@@ -30,10 +35,19 @@ final class AppViewModel {
     var storageError: String?
     var isConfirmingReset = false
 
-    enum BreakdownMode { case byModel, byApp }
+    enum BreakdownMode { case byModel, byApp, bySource }
+
+    struct RunawayAlert: Identifiable, Equatable {
+        let id = UUID()
+        let source: String
+        let repeats: Int
+        let date: Date
+        let paused: Bool
+    }
 
     enum Tab: String, CaseIterable, Identifiable {
         case overview = "Overview"
+        case agents = "Agents"
         case models = "Models"
         case activity = "Activity"
         case settings = "Settings"
@@ -42,6 +56,7 @@ final class AppViewModel {
         var symbol: String {
             switch self {
             case .overview: return "chart.bar.xaxis"
+            case .agents:   return "person.3"
             case .models:   return "cpu"
             case .activity: return "list.bullet.rectangle"
             case .settings: return "slider.horizontal.3"
@@ -54,6 +69,8 @@ final class AppViewModel {
 
     private let notifier = BudgetNotifier()
     @ObservationIgnored private lazy var gaugeStrip = GaugeStripController()
+    @ObservationIgnored private var runawayMonitor = RunawayMonitor()
+    @ObservationIgnored private var snapshotTimer: Task<Void, Never>?
 
     var appVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
@@ -87,6 +104,19 @@ final class AppViewModel {
         setupAndStartProxy(proxy)
         monitor.startPolling()
         syncEdgeGauges()
+        startSnapshotTimer()
+    }
+
+    /// Per-minute limits depend on a rolling window, so the snapshot the proxy reads has to
+    /// age even when no request arrives.
+    private func startSnapshotTimer() {
+        snapshotTimer?.cancel()
+        snapshotTimer = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                self?.refreshBudgetSnapshot()
+            }
+        }
     }
 
     private func setupAndStartProxy(_ proxy: ProxyServer) {
@@ -94,14 +124,17 @@ final class AppViewModel {
             guard let self else { return }
             Task { @MainActor in
                 self.usageStore.append(record)
+                self.checkForRunaway(record)
                 self.refreshBudgetSnapshot()
             }
         }
 
-        proxy.onBlocked = { [weak self] in
+        proxy.onBlocked = { [weak self] event in
             guard let self else { return }
             Task { @MainActor in
                 self.blockedRequestCount += 1
+                self.blockedBySource[event.source, default: 0] += 1
+                self.lastBlock = event
             }
         }
 
@@ -142,7 +175,11 @@ final class AppViewModel {
         proxyServer.budgetSnapshot = BudgetSnapshot(
             dailyBudgetTokens: s.dailyBudgetTokens,
             todayTotalTokens: today,
-            budgetMode: s.budgetMode
+            budgetMode: s.budgetMode,
+            sourceToday: usageStore.rollup(in: .today).bySource.mapValues(\.total),
+            sourceLastMinute: usageStore.tokensBySource(since: Date().addingTimeInterval(-60)),
+            rules: Dictionary(s.agentRules.map { ($0.name, $0) }, uniquingKeysWith: { _, last in last }),
+            paused: Set(s.pausedSources)
         )
         let budget = s.dailyBudgetTokens
         isBudgetWarning  = budget > 0 && today >= Int(Double(budget) * 0.8)
@@ -155,7 +192,7 @@ final class AppViewModel {
     // MARK: - Edge gauges
 
     /// Rings for the floating edge strip: today's budget (or pace when no budget is set),
-    /// then each of the top three apps' share of today's tokens.
+    /// then each of the top three sources' (agents, or apps) share of today's tokens.
     var edgeGauges: [EdgeGauge] {
         let store = usageStore
         var gauges: [EdgeGauge] = []
@@ -175,7 +212,7 @@ final class AppViewModel {
         }
 
         let total = max(1, store.todayTotalTokens)
-        for (index, row) in store.breakdownByApp(in: .today).prefix(3).enumerated() {
+        for (index, row) in store.breakdownBySource(in: .today).prefix(3).enumerated() {
             let share = Double(row.tokens.total) / Double(total)
             gauges.append(EdgeGauge(
                 id: "app-\(row.name)", fraction: share, color: Theme.shareColor(index),
@@ -203,6 +240,9 @@ final class AppViewModel {
     func resetStats() {
         usageStore.reset()
         blockedRequestCount = 0
+        blockedBySource = [:]
+        lastBlock = nil
+        runawayAlerts = []
         refreshBudgetSnapshot()
     }
 
@@ -219,6 +259,61 @@ final class AppViewModel {
         monitor.baseURL = target
         setupAndStartProxy(newProxy)
         Task { await monitor.refresh() }
+    }
+
+    // MARK: - Agents
+
+    func isPaused(_ source: String) -> Bool {
+        settingsStore.settings.pausedSources.contains(source)
+    }
+
+    func pause(_ source: String) {
+        guard !isPaused(source) else { return }
+        settingsStore.settings.pausedSources.append(source)
+        refreshBudgetSnapshot()
+    }
+
+    func resume(_ source: String) {
+        settingsStore.settings.pausedSources.removeAll { $0 == source }
+        runawayAlerts.removeAll { $0.source == source }
+        refreshBudgetSnapshot()
+    }
+
+    func rule(for source: String) -> AgentRule {
+        settingsStore.settings.agentRules.first { $0.name == source } ?? AgentRule(name: source)
+    }
+
+    /// Saves a source's limits; a rule with no limits is removed.
+    func setRule(_ rule: AgentRule) {
+        var rules = settingsStore.settings.agentRules.filter { $0.name != rule.name }
+        if rule.hasLimits { rules.append(rule) }
+        settingsStore.settings.agentRules = rules.sorted { $0.name < $1.name }
+        refreshBudgetSnapshot()
+    }
+
+    /// Every source worth listing: today's, plus any with limits, a pause, or an alert.
+    var agentSources: [String] {
+        var names = Set(usageStore.rollup(in: .today).bySource.keys)
+        names.formUnion(settingsStore.settings.agentRules.map(\.name))
+        names.formUnion(settingsStore.settings.pausedSources)
+        names.formUnion(runawayAlerts.map(\.source))
+        let today = usageStore.rollup(in: .today).bySource
+        return names.sorted {
+            let lhs = today[$0]?.total ?? 0, rhs = today[$1]?.total ?? 0
+            return lhs != rhs ? lhs > rhs : $0 < $1
+        }
+    }
+
+    private func checkForRunaway(_ record: UsageRecord) {
+        let action = settingsStore.settings.runawayAction
+        guard action != .off,
+              let repeats = runawayMonitor.check(record, recent: usageStore.recent) else { return }
+        let pausing = action == .pause
+        if pausing { pause(record.source) }
+        runawayAlerts.insert(RunawayAlert(source: record.source, repeats: repeats, date: record.timestamp,
+                                          paused: pausing), at: 0)
+        if runawayAlerts.count > 20 { runawayAlerts.removeLast(runawayAlerts.count - 20) }
+        notifier.notifyRunaway(source: record.source, repeats: repeats, paused: pausing)
     }
 
     // MARK: - Notifications

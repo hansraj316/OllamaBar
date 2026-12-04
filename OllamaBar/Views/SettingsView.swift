@@ -62,6 +62,23 @@ struct SettingsView: View {
                         .foregroundStyle(.tertiary)
                 }
 
+                SettingsSection("Agents") {
+                    LabeledRow("Stuck in a loop") {
+                        Picker("", selection: $store.settings.runawayAction) {
+                            Text("Ignore").tag(RunawayAction.off)
+                            Text("Notify").tag(RunawayAction.notify)
+                            Text("Pause").tag(RunawayAction.pause)
+                        }
+                        .pickerStyle(.segmented)
+                        .controlSize(.small)
+                        .labelsHidden()
+                        .frame(width: 170)
+                    }
+                    Text("An agent counts as stuck when it sends the identical request 5 times within 2 minutes. Pause refuses its generation requests until you resume it in the Agents tab. Per-agent limits are set there too.")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                }
+
                 SettingsSection("Cost estimate") {
                     LabeledRow("Per 1k input") {
                         CurrencyField(value: $store.settings.costPer1kInputTokens)
