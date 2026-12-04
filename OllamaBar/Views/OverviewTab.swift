@@ -6,6 +6,7 @@ struct OverviewTab: View {
             VStack(spacing: 10) {
                 ContextAlarmCard()
                 HeroCard()
+                LocalCloudCard()
                 StatTiles()
                 TrendChartView()
                 BreakdownView()
@@ -121,6 +122,96 @@ struct UsageRow: View {
             .animation(.snappy(duration: 0.35), value: fraction)
             Text(caption).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
         }
+    }
+}
+
+/// Tokens run on this Mac versus on Ollama Cloud, with real cloud dollars and what local saved.
+private struct LocalCloudCard: View {
+    @Environment(AppViewModel.self) var vm
+
+    var body: some View {
+        let today = vm.usageStore.rollup(in: .today)
+        let month = vm.usageStore.monthToDateRollup()
+        let savings = vm.todayLocalSavings
+        if month.cloudTokens.total > 0 || savings != nil {
+            let todaySpend = vm.todayCloudSpend
+            let monthSpend = vm.monthCloudSpend
+            let budget = vm.settingsStore.settings.cloudDailyBudgetDollars
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    SectionLabel("Local vs cloud")
+                    Spacer()
+                    Text("today").font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                }
+                HStack(spacing: 10) {
+                    SplitTile(title: "On this Mac", tokens: today.localTokens.total,
+                              detail: savings.map { "saved \(Format.cost($0))" } ?? "no per-token cost",
+                              tint: Theme.output)
+                    SplitTile(title: "Ollama Cloud", tokens: today.cloudTokens.total,
+                              detail: today.cloudTokens.total == 0 ? "none today" : Format.cost(todaySpend.dollars),
+                              tint: Theme.input)
+                }
+                if budget > 0 {
+                    let fraction = min(1, todaySpend.dollars / budget)
+                    VStack(alignment: .leading, spacing: 4) {
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Theme.track)
+                                Capsule().fill(Theme.usageColor(fraction))
+                                    .frame(width: max(fraction > 0 ? 5 : 0, geo.size.width * fraction))
+                            }
+                        }
+                        .frame(height: 6)
+                        Text("\(Format.cost(todaySpend.dollars)) of \(Format.cost(budget)) daily cloud budget")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Text(monthLine(cloud: monthSpend.dollars, cloudTokens: month.cloudTokens.total, saved: vm.monthLocalSavings))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                if !monthSpend.unpriced.isEmpty {
+                    Text("No price set for \(monthSpend.unpriced.joined(separator: ", ")). Add it in Settings → Ollama Cloud.")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Theme.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .card()
+        }
+    }
+
+    private func monthLine(cloud: Double, cloudTokens: Int, saved: Double?) -> String {
+        var parts = ["This month: \(Format.compact(cloudTokens)) cloud tokens, \(Format.cost(cloud))"]
+        if let saved { parts.append("local saved \(Format.cost(saved))") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+private struct SplitTile: View {
+    let title: String
+    let tokens: Int
+    let detail: String
+    let tint: Color
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 5) {
+                Circle().fill(tint).frame(width: 6, height: 6)
+                Text(title.uppercased()).font(.system(size: 9.5, weight: .semibold)).tracking(0.5)
+                    .foregroundStyle(.secondary)
+            }
+            Text(Format.compact(tokens))
+                .font(.system(size: 17, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+            Text(detail)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.cardFill))
     }
 }
 

@@ -117,7 +117,8 @@ final class ProxyConnection: NSObject {
         requestInfo = info
         let source = info.agent ?? clientApp
         if case let .block(reason, retryAfter) = BudgetPolicy.decide(budgetSnapshot, method: method,
-                                                                    path: path, source: source) {
+                                                                    path: path, source: source,
+                                                                    model: info.model) {
             onBlocked?(BlockEvent(source: source, reason: reason))
             sendAndClose(status: 429, body: Self.errorBody(reason), retryAfter: retryAfter)
             return
@@ -270,8 +271,12 @@ extension ProxyConnection: URLSessionDataDelegate {
             let duration = Int(Date().timeIntervalSince(startedAt) * 1000)
             // Time to first token only means something when the response was streamed.
             let ttft = (requestInfo?.stream == true) ? firstByteAt.map { Int($0.timeIntervalSince(startedAt) * 1000) } : nil
+            // Cloud models are requested as `name:cloud`, but the reply may name the model without
+            // the suffix. Keep the requested name so the request is still known to be cloud.
+            let requested = requestInfo?.model
+            let model = requested.map(CloudModels.isCloud) == true ? (requested ?? tokens.model) : tokens.model
             let record = UsageRecord(
-                model: tokens.model,
+                model: model,
                 clientApp: clientApp,
                 endpoint: path,
                 promptTokens: tokens.promptTokens,

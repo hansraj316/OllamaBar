@@ -194,7 +194,9 @@ final class AppViewModel {
             rules: Dictionary(s.agentRules.map { ($0.name, $0) }, uniquingKeysWith: { _, last in last }),
             paused: Set(s.pausedSources),
             contextGuardTokens: s.contextGuardTokens,
-            loadedContext: monitor.loadedContextByModel
+            loadedContext: monitor.loadedContextByModel,
+            cloudSpendToday: todayCloudSpend.dollars,
+            cloudDailyBudgetDollars: s.cloudDailyBudgetDollars
         )
         let budget = s.dailyBudgetTokens
         isBudgetWarning  = budget > 0 && today >= Int(Double(budget) * 0.8)
@@ -437,6 +439,47 @@ final class AppViewModel {
 
     var todayCost: Double? { cost(prompt: usageStore.todayPromptTokens, eval: usageStore.todayEvalTokens) }
     var allTimeCost: Double? { cost(prompt: usageStore.allTimePromptTokens, eval: usageStore.allTimeEvalTokens) }
+
+    // MARK: - Local vs cloud
+
+    var cloudPricing: CloudPricing {
+        let s = settingsStore.settings
+        return CloudPricing(prices: s.cloudPrices, fallback: s.defaultCloudPrice)
+    }
+
+    var todayCloudSpend: CloudPricing.Spend { cloudPricing.spend(usageStore.rollup(in: .today).byModel) }
+    var monthCloudSpend: CloudPricing.Spend { cloudPricing.spend(usageStore.monthToDateRollup().byModel) }
+
+    /// What today's local tokens would have cost at the comparison price. `nil` if none is set.
+    var todayLocalSavings: Double? {
+        let local = usageStore.rollup(in: .today).localTokens
+        return cost(prompt: local.prompt, eval: local.eval)
+    }
+
+    var monthLocalSavings: Double? {
+        let local = usageStore.monthToDateRollup().localTokens
+        return cost(prompt: local.prompt, eval: local.eval)
+    }
+
+    /// Cloud models that appear in history, for the price list.
+    var knownCloudModels: [String] {
+        let seen = usageStore.allTime.byModel.keys.filter(CloudModels.isCloud)
+        let priced = settingsStore.settings.cloudPrices.map(\.model)
+        return Array(Set(seen).union(priced)).sorted()
+    }
+
+    func cloudPrice(for model: String) -> ModelPrice {
+        let key = ModelName.normalize(model)
+        return settingsStore.settings.cloudPrices.first { ModelName.normalize($0.model) == key } ?? ModelPrice(model: model)
+    }
+
+    func setCloudPrice(_ price: ModelPrice) {
+        let key = ModelName.normalize(price.model)
+        var prices = settingsStore.settings.cloudPrices.filter { ModelName.normalize($0.model) != key }
+        if price.isSet { prices.append(price) }
+        settingsStore.settings.cloudPrices = prices.sorted { $0.model < $1.model }
+        refreshBudgetSnapshot()
+    }
 
     // MARK: - Efficiency
 

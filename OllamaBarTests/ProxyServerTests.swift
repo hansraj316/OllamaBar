@@ -378,6 +378,41 @@ final class ProxyServerTests: XCTestCase {
         XCTAssertTrue(reported.contains(0))
         XCTAssertEqual(proxy.activeConnectionCount, 0, "every request has finished")
     }
+
+    func test_cloudModelKeepsItsRequestedNameWhenTheReplyDropsTheSuffix() async throws {
+        let mockServer = MockHTTPServer(port: 19461, responseBody: #"{"model":"gpt-oss:120b","done":true,"prompt_eval_count":4,"eval_count":2}"#)
+        try await mockServer.startAndWaitReady()
+        defer { mockServer.stop() }
+
+        let proxy = ProxyServer(port: 19462, targetURL: URL(string: "http://127.0.0.1:19461")!)
+        var receivedRecord: UsageRecord?
+        proxy.onRecord = { receivedRecord = $0 }
+        try await proxy.startAndWaitReady()
+        defer { proxy.stop() }
+
+        var req = URLRequest(url: URL(string: "http://127.0.0.1:19462/api/chat")!)
+        req.httpMethod = "POST"
+        req.httpBody = #"{"model":"gpt-oss:120b-cloud","messages":[]}"#.data(using: .utf8)
+        _ = try await session.data(for: req)
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        XCTAssertEqual(receivedRecord?.model, "gpt-oss:120b-cloud")
+    }
+
+    func test_cloudBudgetRefusesCloudRequests() async throws {
+        let proxy = ProxyServer(port: 19463, targetURL: URL(string: "http://127.0.0.1:11434")!)
+        proxy.budgetSnapshot = BudgetSnapshot(dailyBudgetTokens: 0, todayTotalTokens: 0, budgetMode: .soft,
+                                              cloudSpendToday: 12, cloudDailyBudgetDollars: 10)
+        try await proxy.startAndWaitReady()
+        defer { proxy.stop() }
+
+        var req = URLRequest(url: URL(string: "http://127.0.0.1:19463/api/chat")!)
+        req.httpMethod = "POST"
+        req.httpBody = #"{"model":"qwen3.5:cloud","messages":[]}"#.data(using: .utf8)
+        let (data, response) = try await session.data(for: req)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 429)
+        XCTAssertTrue(String(data: data, encoding: .utf8)?.contains("Cloud budget") == true)
+    }
 }
 
 // MARK: - ProxyServer async start helper

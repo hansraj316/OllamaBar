@@ -167,6 +167,14 @@ final class UsageStore {
 
     func totalTokens(in range: UsageRange) -> Int { rollup(in: range).totalTokens }
 
+    /// Totals since the first of this month, local time. Cloud plans bill monthly.
+    func monthToDateRollup(now: Date = Date()) -> UsageRollup {
+        guard let start = Calendar.current.dateInterval(of: .month, for: now)?.start else { return UsageRollup() }
+        var result = UsageRollup()
+        for (day, rollup) in daily where day >= start { result.merge(rollup) }
+        return result
+    }
+
     /// Tokens used on the calendar day `daysAgo` days before today.
     func totalTokens(daysAgo: Int) -> Int {
         let calendar = Calendar.current
