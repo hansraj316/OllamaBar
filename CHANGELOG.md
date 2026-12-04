@@ -1,5 +1,41 @@
 # Changelog
 
+## 4.0.0 — 2026-12-04
+
+OllamaBar now knows *who* is spending tokens, *where* they ran, and *when* a prompt was cut off — and it can stop a runaway agent before it burns a day's budget.
+
+### Agents
+- **Per-agent tracking.** Name an agent with an `ob-<name>` API key (`OPENAI_API_KEY=ob-aditya`) or an `X-OllamaBar-Agent` header. Ollama ignores API keys, so any client that takes one works. Any key that doesn't start with `ob-` is ignored and never stored.
+- **New Agents tab.** Today's tokens and last-minute rate per agent (or app, for unnamed requests), with a daily-limit bar and refused-request count.
+- **Limits and pause.** Each source can get a daily token limit, a tokens-per-minute limit, and a pause button. Over a limit, generation requests get `429` with a JSON reason and `Retry-After`; listing and pulling models keep working.
+- **Runaway detection.** The same request from one source 5 times in 2 minutes raises an alert, and can pause that source automatically.
+
+### Context
+- **Truncation alarm.** Ollama silently drops the start of a prompt that doesn't fit the context window. OllamaBar flags requests that filled ≥ 95% of the window, or sent well over it, and the Overview names the source and model with a one-click fix.
+- **Context guard.** Optionally adds `num_ctx` to native requests that don't set one, never below the window the model is already loaded with, so Ollama doesn't reload it.
+
+### Performance
+- **Time to first token** and **prefill speed** per request, and per-model 7-day medians in the Models tab.
+- **Requests in flight** in the footer, with the peak since launch.
+- **Keep warm.** Pick models OllamaBar keeps loaded, so requests skip the cold start.
+
+### Local vs cloud
+- **Ollama Cloud models** (`:cloud`, `-cloud`) are split from local ones, with real dollars from the per-1M-token prices you enter. Unpriced cloud models are flagged, never counted as $0.
+- **Daily cloud budget.** Refuses cloud requests once today's spend reaches it; local models keep working.
+- **What local saved**, at a hosted API's price you choose (now entered per 1M tokens).
+
+### Storage and APIs
+- **SQLite storage.** History moved from one JSON file, rewritten on the main thread after every request, to an append-only SQLite database written in the background. Existing history is imported once and the old file kept as `usage.json.imported`.
+- **OpenAI Responses API** (`/v1/responses`) is counted, including streams, and covered by hard budgets. Codex CLI is labelled by name.
+
+### Distribution
+- **Homebrew:** `brew tap hansraj316/ollamabar https://github.com/hansraj316/OllamaBar && brew install --cask ollamabar`. Releases bump the cask automatically.
+- **Update check.** OllamaBar asks GitHub once a day whether a newer release exists and shows it in the footer. It only reads the public releases API and can be turned off in Settings.
+- **Notarised builds.** The release workflow signs with a Developer ID, notarises and staples the app when the Apple signing secrets are configured; otherwise it ad-hoc signs as before.
+
+### Fixed
+- The committed Xcode project is regenerated and lists every source file again. CI now warns when it drifts from `project.yml` and attaches the generated project.
+
 ## 3.1.0 — 2026-10-12
 
 Every API Ollama speaks is now counted, and the speed numbers are honest.

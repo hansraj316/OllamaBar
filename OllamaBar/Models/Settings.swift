@@ -44,6 +44,8 @@ struct Settings: Codable, Equatable {
     var defaultCloudPrice = ModelPrice(model: "")
     /// Refuse cloud-model requests once today's cloud spend reaches this many dollars. 0 = off.
     var cloudDailyBudgetDollars: Double = 0
+    /// Look for a newer release on GitHub once a day.
+    var checkForUpdates: Bool = true
 
     init() {}
 
@@ -54,6 +56,7 @@ struct Settings: Codable, Equatable {
         case agentRules, pausedSources, runawayAction
         case contextGuardTokens, keepWarmModels
         case cloudPrices, defaultCloudPrice, cloudDailyBudgetDollars
+        case checkForUpdates
     }
 
     /// Tolerant decoding: settings files written by older versions lack the newer keys,
@@ -78,5 +81,6 @@ struct Settings: Codable, Equatable {
         cloudPrices           = (try? c.decodeIfPresent([ModelPrice].self, forKey: .cloudPrices))   ?? d.cloudPrices
         defaultCloudPrice     = (try? c.decodeIfPresent(ModelPrice.self, forKey: .defaultCloudPrice)) ?? d.defaultCloudPrice
         cloudDailyBudgetDollars = (try? c.decodeIfPresent(Double.self, forKey: .cloudDailyBudgetDollars)) ?? d.cloudDailyBudgetDollars
+        checkForUpdates       = (try? c.decodeIfPresent(Bool.self,     forKey: .checkForUpdates))    ?? d.checkForUpdates
     }
 }
