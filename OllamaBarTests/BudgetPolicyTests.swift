@@ -14,6 +14,7 @@ final class BudgetPolicyTests: XCTestCase {
         XCTAssertTrue(BudgetPolicy.shouldBlock(exceededHard, method: "post", path: "/v1/chat/completions"))
         XCTAssertTrue(BudgetPolicy.shouldBlock(exceededHard, method: "POST", path: "/api/embed?foo=bar"))
         XCTAssertTrue(BudgetPolicy.shouldBlock(exceededHard, method: "POST", path: "/v1/messages"))
+        XCTAssertTrue(BudgetPolicy.shouldBlock(exceededHard, method: "POST", path: "/v1/responses"))
     }
 
     func test_neverBlocksManagementEndpoints() {

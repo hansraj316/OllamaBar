@@ -25,6 +25,22 @@ final class PersistenceManager {
     private var recordsURL: URL { directory.appendingPathComponent("usage.json") }
     private var settingsURL: URL { directory.appendingPathComponent("settings.json") }
 
+    /// The request log since 4.0.
+    var databaseURL: URL { directory.appendingPathComponent("usage.sqlite") }
+
+    /// Where a pre-4.0 `usage.json` is kept once its records are in the database.
+    var archivedRecordsURL: URL { directory.appendingPathComponent("usage.json.imported") }
+
+    /// Renames the pre-4.0 `usage.json` after its records were imported, keeping it as a backup.
+    func archiveLegacyUsageRecords() {
+        let fileManager = FileManager.default
+        guard fileManager.fileExists(atPath: recordsURL.path) else { return }
+        try? fileManager.removeItem(at: archivedRecordsURL)
+        try? fileManager.moveItem(at: recordsURL, to: archivedRecordsURL)
+    }
+
+    /// Writes the pre-4.0 JSON history. Only tests use it now; the app stores requests in
+    /// `UsageDatabase` and reads this file once, to import it.
     func saveUsageRecords(_ records: [UsageRecord]) throws {
         let data = try Self.encoder.encode(records)
         var writeError: Error?

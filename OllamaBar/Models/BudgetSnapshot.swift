@@ -15,7 +15,7 @@ enum BudgetPolicy {
     static let meteredPaths: Set<String> = [
         "/api/generate", "/api/chat", "/api/embed", "/api/embeddings",
         "/v1/chat/completions", "/v1/completions", "/v1/embeddings",
-        "/v1/messages"
+        "/v1/messages", "/v1/responses"
     ]
 
     static func isMetered(method: String, path: String) -> Bool {
