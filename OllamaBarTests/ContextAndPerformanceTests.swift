@@ -37,6 +37,7 @@ final class ContextGuardTests: XCTestCase {
         XCTAssertEqual(options?["temperature"] as? Double, 0.5)
     }
 
+    @MainActor
     func test_suggestedContextIsAtLeastDoubleTheCurrentWindow() {
         XCTAssertEqual(AppViewModel.suggestedContext(above: 4096), 8192)
         XCTAssertEqual(AppViewModel.suggestedContext(above: 8192), 16_384)
