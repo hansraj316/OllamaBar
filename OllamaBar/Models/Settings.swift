@@ -24,6 +24,7 @@ struct Settings: Codable, Equatable {
     var targetURL: String = "http://localhost:11434"
     var dailyBudgetTokens: Int = 0
     var budgetMode: BudgetMode = .soft
+    /// What a hosted API would charge, per 1k tokens, to show what running locally saves.
     var costPer1kInputTokens: Double = 0.0
     var costPer1kOutputTokens: Double = 0.0
     var notifyOnBudget: Bool = false
@@ -37,6 +38,12 @@ struct Settings: Codable, Equatable {
     var contextGuardTokens: Int = 0
     /// Models OllamaBar keeps loaded so requests skip the cold start.
     var keepWarmModels: [String] = []
+    /// Prices for Ollama Cloud models, in dollars per million tokens.
+    var cloudPrices: [ModelPrice] = []
+    /// Price for cloud models with no entry in `cloudPrices`. Unset when both rates are 0.
+    var defaultCloudPrice = ModelPrice(model: "")
+    /// Refuse cloud-model requests once today's cloud spend reaches this many dollars. 0 = off.
+    var cloudDailyBudgetDollars: Double = 0
 
     init() {}
 
@@ -46,6 +53,7 @@ struct Settings: Codable, Equatable {
         case notifyOnBudget, showTokensInMenuBar, showEdgeGauges
         case agentRules, pausedSources, runawayAction
         case contextGuardTokens, keepWarmModels
+        case cloudPrices, defaultCloudPrice, cloudDailyBudgetDollars
     }
 
     /// Tolerant decoding: settings files written by older versions lack the newer keys,
@@ -67,5 +75,8 @@ struct Settings: Codable, Equatable {
         runawayAction         = (try? c.decodeIfPresent(RunawayAction.self, forKey: .runawayAction)) ?? d.runawayAction
         contextGuardTokens    = (try? c.decodeIfPresent(Int.self,      forKey: .contextGuardTokens)) ?? d.contextGuardTokens
         keepWarmModels        = (try? c.decodeIfPresent([String].self, forKey: .keepWarmModels))     ?? d.keepWarmModels
+        cloudPrices           = (try? c.decodeIfPresent([ModelPrice].self, forKey: .cloudPrices))   ?? d.cloudPrices
+        defaultCloudPrice     = (try? c.decodeIfPresent(ModelPrice.self, forKey: .defaultCloudPrice)) ?? d.defaultCloudPrice
+        cloudDailyBudgetDollars = (try? c.decodeIfPresent(Double.self, forKey: .cloudDailyBudgetDollars)) ?? d.cloudDailyBudgetDollars
     }
 }

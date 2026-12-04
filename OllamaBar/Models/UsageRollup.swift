@@ -12,6 +12,10 @@ struct UsageRollup: Equatable {
 
     var totalTokens: Int { promptTokens + evalTokens }
 
+    /// Tokens on Ollama Cloud models, and on everything else (run on this machine).
+    var cloudTokens: TokenPair { byModel.filter { CloudModels.isCloud($0.key) }.values.reduce(.zero, +) }
+    var localTokens: TokenPair { byModel.filter { !CloudModels.isCloud($0.key) }.values.reduce(.zero, +) }
+
     mutating func add(model: String, app: String, source: String, prompt: Int, eval: Int, requests count: Int) {
         let pair = TokenPair(prompt: prompt, eval: eval)
         promptTokens += prompt

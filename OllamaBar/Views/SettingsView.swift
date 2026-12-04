@@ -99,14 +99,53 @@ struct SettingsView: View {
                         .foregroundStyle(.tertiary)
                 }
 
-                SettingsSection("Cost estimate") {
-                    LabeledRow("Per 1k input") {
-                        CurrencyField(value: $store.settings.costPer1kInputTokens)
+                SettingsSection("Ollama Cloud") {
+                    LabeledRow("Daily budget") {
+                        CurrencyField(value: Binding(
+                            get: { store.settings.cloudDailyBudgetDollars },
+                            set: { store.settings.cloudDailyBudgetDollars = max(0, $0) }
+                        ))
                     }
-                    LabeledRow("Per 1k output") {
-                        CurrencyField(value: $store.settings.costPer1kOutputTokens)
+                    Text("Requests to :cloud models are refused once today's cloud spend reaches this; local models keep working. 0 turns it off.")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                    HStack(spacing: 6) {
+                        Text("$ per 1M tokens")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text("Input").frame(width: 70, alignment: .leading)
+                        Text("Output").frame(width: 70, alignment: .leading)
                     }
-                    Text("Leave at zero to hide cost. Useful for comparing local usage against a hosted API's price.")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                    PriceRow(label: "Any cloud model",
+                             input: $store.settings.defaultCloudPrice.inputPerMillion,
+                             output: $store.settings.defaultCloudPrice.outputPerMillion)
+                    ForEach(vm.knownCloudModels, id: \.self) { model in
+                        PriceRow(label: model,
+                                 input: Binding(get: { vm.cloudPrice(for: model).inputPerMillion },
+                                                set: { var p = vm.cloudPrice(for: model); p.inputPerMillion = max(0, $0); vm.setCloudPrice(p) }),
+                                 output: Binding(get: { vm.cloudPrice(for: model).outputPerMillion },
+                                                 set: { var p = vm.cloudPrice(for: model); p.outputPerMillion = max(0, $0); vm.setCloudPrice(p) }))
+                    }
+                    Text("OllamaBar ships no price list: enter the rates on your Ollama plan (ollama.com/pricing). A model's own price wins over \"Any cloud model\".")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                }
+
+                SettingsSection("Comparison price") {
+                    LabeledRow("Per 1M input") {
+                        CurrencyField(value: Binding(
+                            get: { store.settings.costPer1kInputTokens * 1000 },
+                            set: { store.settings.costPer1kInputTokens = max(0, $0) / 1000 }
+                        ))
+                    }
+                    LabeledRow("Per 1M output") {
+                        CurrencyField(value: Binding(
+                            get: { store.settings.costPer1kOutputTokens * 1000 },
+                            set: { store.settings.costPer1kOutputTokens = max(0, $0) / 1000 }
+                        ))
+                    }
+                    Text("What a hosted API would charge. OllamaBar uses it to show what running locally saved you. Leave at zero to hide.")
                         .font(.system(size: 10))
                         .foregroundStyle(.tertiary)
                 }
@@ -210,6 +249,30 @@ private struct LabeledRow<Content: View>: View {
                 .frame(width: 100, alignment: .leading)
             content
             Spacer(minLength: 0)
+        }
+    }
+}
+
+private struct PriceRow: View {
+    let label: String
+    @Binding var input: Double
+    @Binding var output: Double
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(label)
+                .font(.system(size: 11.5))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            TextField("0", value: $input, format: .number)
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+                .frame(width: 70)
+            TextField("0", value: $output, format: .number)
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+                .frame(width: 70)
         }
     }
 }

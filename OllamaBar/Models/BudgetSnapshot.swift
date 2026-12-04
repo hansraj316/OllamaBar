@@ -16,6 +16,9 @@ struct BudgetSnapshot {
     var contextGuardTokens: Int = 0
     /// Context window per loaded model, keyed by normalised model name.
     var loadedContext: [String: Int] = [:]
+    /// Dollars spent on Ollama Cloud models today, and the cap. 0 = no cap.
+    var cloudSpendToday: Double = 0
+    var cloudDailyBudgetDollars: Double = 0
 
     var isExceeded: Bool { dailyBudgetTokens > 0 && todayTotalTokens >= dailyBudgetTokens }
 }
@@ -46,7 +49,7 @@ enum BudgetPolicy {
     /// Paused sources and per-source limits always refuse. The global daily budget refuses only
     /// in hard mode.
     static func decide(_ snapshot: BudgetSnapshot, method: String, path: String,
-                       source: String, now: Date = Date()) -> BudgetDecision {
+                       source: String, model: String? = nil, now: Date = Date()) -> BudgetDecision {
         guard isMetered(method: method, path: path) else { return .allow }
 
         if snapshot.paused.contains(source) {
@@ -66,6 +69,12 @@ enum BudgetPolicy {
                 return .block(reason: "\(source) is over its limit of \(rule.tokensPerMinute) tokens per minute",
                               retryAfterSeconds: 60)
             }
+        }
+        if let model, CloudModels.isCloud(model), snapshot.cloudDailyBudgetDollars > 0,
+           snapshot.cloudSpendToday >= snapshot.cloudDailyBudgetDollars {
+            let cap = String(format: "$%.2f", snapshot.cloudDailyBudgetDollars)
+            return .block(reason: "Today's Ollama Cloud budget of \(cap) is used up. Local models still work.",
+                          retryAfterSeconds: secondsUntilMidnight(from: now))
         }
         return .allow
     }
