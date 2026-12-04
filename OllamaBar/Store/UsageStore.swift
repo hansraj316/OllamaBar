@@ -342,6 +342,82 @@ final class UsageStore {
         return durations.reduce(0, +) / durations.count
     }
 
+    // MARK: - Context window
+
+    struct TruncationSummary: Identifiable, Equatable {
+        let model: String
+        let source: String
+        let truncated: Int
+        let requests: Int
+        let contextLength: Int
+        var id: String { "\(source)|\(model)" }
+    }
+
+    /// Today's likely truncations per source and model, worst first. Only requests whose model's
+    /// context window was known count toward `requests`.
+    var todayTruncations: [TruncationSummary] {
+        var groups: [String: (model: String, source: String, truncated: Int, requests: Int, context: Int)] = [:]
+        for record in todayRecords {
+            guard let context = record.contextLength else { continue }
+            let key = "\(record.source)|\(record.model)"
+            var group = groups[key] ?? (record.model, record.source, 0, 0, context)
+            group.requests += 1
+            group.context = context
+            if record.isLikelyTruncated { group.truncated += 1 }
+            groups[key] = group
+        }
+        return groups.values
+            .filter { $0.truncated > 0 }
+            .map { TruncationSummary(model: $0.model, source: $0.source, truncated: $0.truncated,
+                                     requests: $0.requests, contextLength: $0.context) }
+            .sorted { $0.truncated != $1.truncated ? $0.truncated > $1.truncated : $0.id < $1.id }
+    }
+
+    var todayTruncatedCount: Int { todayRecords.filter(\.isLikelyTruncated).count }
+
+    // MARK: - Performance
+
+    struct ModelPerformance: Identifiable, Equatable {
+        let model: String
+        let requests: Int
+        /// Median output tokens per second.
+        let generationSpeed: Double?
+        /// The speed came from Ollama's generation timer, not wall-clock time.
+        let measuredSpeed: Bool
+        let medianTTFTMs: Int?
+        /// Median uncached prompt tokens processed per second.
+        let prefillSpeed: Double?
+        let coldLoads: Int
+        let truncations: Int
+        var id: String { model }
+    }
+
+    /// Per-model figures over the recent window (the last 7 days), busiest first.
+    var modelPerformance: [ModelPerformance] {
+        Dictionary(grouping: recent, by: \.model).map { model, records in
+            let measured = records.filter(\.hasMeasuredSpeed).compactMap(\.tokensPerSecond)
+            let speeds = measured.isEmpty ? records.compactMap(\.tokensPerSecond) : measured
+            return ModelPerformance(
+                model: model,
+                requests: records.count,
+                generationSpeed: Self.median(speeds),
+                measuredSpeed: !measured.isEmpty,
+                medianTTFTMs: Self.median(records.compactMap(\.ttftMs).map(Double.init)).map { Int($0.rounded()) },
+                prefillSpeed: Self.median(records.compactMap(\.prefillTokensPerSecond)),
+                coldLoads: records.filter(\.isColdLoad).count,
+                truncations: records.filter(\.isLikelyTruncated).count
+            )
+        }
+        .sorted { $0.requests != $1.requests ? $0.requests > $1.requests : $0.model < $1.model }
+    }
+
+    static func median(_ values: [Double]) -> Double? {
+        guard !values.isEmpty else { return nil }
+        let sorted = values.sorted()
+        let middle = sorted.count / 2
+        return sorted.count.isMultiple(of: 2) ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle]
+    }
+
     // MARK: - Heatmap (91 days)
     var heatmapData: [Date: Int] {
         let today = Calendar.current.startOfDay(for: Date())

@@ -178,6 +178,11 @@ enum Format {
         amount > 0 && amount < 0.01 ? String(format: "$%.4f", amount) : String(format: "$%.2f", amount)
     }
 
+    /// Context windows are powers of two, so 16384 reads better as "16K" than "16.4k".
+    static func context(_ tokens: Int) -> String {
+        tokens >= 1024 && tokens % 1024 == 0 ? "\(tokens / 1024)K" : tokens.formatted()
+    }
+
     static func percent(_ fraction: Double) -> String {
         "\(Int((fraction * 100).rounded()))%"
     }

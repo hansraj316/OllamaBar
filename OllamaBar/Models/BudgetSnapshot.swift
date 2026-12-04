@@ -12,6 +12,10 @@ struct BudgetSnapshot {
     var sourceLastMinute: [String: Int] = [:]
     var rules: [String: AgentRule] = [:]
     var paused: Set<String> = []
+    /// See `ContextGuard`. 0 = off.
+    var contextGuardTokens: Int = 0
+    /// Context window per loaded model, keyed by normalised model name.
+    var loadedContext: [String: Int] = [:]
 
     var isExceeded: Bool { dailyBudgetTokens > 0 && todayTotalTokens >= dailyBudgetTokens }
 }

@@ -59,6 +59,39 @@ struct UsageRecord: Identifiable, Codable, Equatable {
     /// Who the request is attributed to: the named agent, or else the client app.
     var source: String { agent ?? clientApp }
 
+    /// The prompt probably did not fit the model's context window, so Ollama silently dropped its
+    /// beginning: either the evaluated prompt filled the window, or the client sent well over a
+    /// window's worth of text. A heuristic, so the UI says "likely".
+    var isLikelyTruncated: Bool {
+        guard let contextLength, contextLength > 0 else { return false }
+        if Double(promptTokens) >= Double(contextLength) * Self.truncationFillRatio { return true }
+        if let estimatedPromptTokens, Double(estimatedPromptTokens) > Double(contextLength) * Self.truncationOverflowRatio {
+            return true
+        }
+        return false
+    }
+
+    static let truncationFillRatio = 0.95
+    static let truncationOverflowRatio = 1.25
+
+    /// Prompt tokens processed per second, counting only the tokens not served from cache.
+    var prefillTokensPerSecond: Double? {
+        guard let promptEvalDurationNs, promptEvalDurationNs > 0 else { return nil }
+        let uncached = promptTokens - (cachedPromptTokens ?? 0)
+        guard uncached > 0 else { return nil }
+        return Double(uncached) / (Double(promptEvalDurationNs) / 1_000_000_000)
+    }
+
+    /// A copy with the loaded model's context window attached.
+    func withContextLength(_ length: Int?) -> UsageRecord {
+        UsageRecord(id: id, timestamp: timestamp, model: model, clientApp: clientApp, endpoint: endpoint,
+                    promptTokens: promptTokens, evalTokens: evalTokens, durationMs: durationMs,
+                    cachedPromptTokens: cachedPromptTokens, loadDurationNs: loadDurationNs,
+                    promptEvalDurationNs: promptEvalDurationNs, evalDurationNs: evalDurationNs,
+                    agent: agent, ttftMs: ttftMs, contextLength: length,
+                    estimatedPromptTokens: estimatedPromptTokens, fingerprint: fingerprint)
+    }
+
     var totalTokens: Int { promptTokens + evalTokens }
 
     /// Output tokens generated per second. Uses Ollama's own generation timer when the response

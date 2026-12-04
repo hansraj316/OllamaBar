@@ -24,6 +24,8 @@ struct ModelsTab: View {
                     }
                 }
 
+                PerformanceSection()
+
                 SectionLabel("Installed (\(monitor.installedModels.count))")
                     .padding(.top, 4)
                     .padding(.leading, 2)
@@ -109,7 +111,11 @@ private struct LoadedModelRow: View {
                     HStack(spacing: 4) {
                         if let size = model.details?.parameterSize { Chip(text: size, tint: Theme.input) }
                         if let quant = model.details?.quantizationLevel { Chip(text: quant) }
-                        if let family = model.details?.family { Chip(text: family) }
+                        if let context = model.contextLength {
+                            Chip(text: "ctx \(Format.compact(context))", tint: Theme.output)
+                                .help("Context window: \(context.formatted()) tokens. Longer prompts are truncated.")
+                        }
+                        if vm.isKeptWarm(model.name) { Chip(text: "kept warm", tint: Theme.warning) }
                     }
                 }
                 Spacer()
@@ -175,6 +181,7 @@ private struct InstalledModelRow: View {
                     .font(.system(size: 9.5))
                     .foregroundStyle(.tertiary)
             }
+            KeepWarmButton(model: model.name)
         }
         .card(padding: 12)
     }
@@ -184,6 +191,93 @@ private struct InstalledModelRow: View {
         if let size = model.details?.parameterSize { parts.append(size) }
         if let quant = model.details?.quantizationLevel { parts.append(quant) }
         return parts.joined(separator: " · ")
+    }
+}
+
+private struct KeepWarmButton: View {
+    @Environment(AppViewModel.self) var vm
+    let model: String
+
+    var body: some View {
+        let on = vm.isKeptWarm(model)
+        let warming = vm.monitor.warmingModel == model
+        let error = vm.monitor.warmErrors[model]
+        Button {
+            vm.setKeepWarm(model, !on)
+        } label: {
+            Image(systemName: warming ? "hourglass" : (on ? "flame.fill" : "flame"))
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(error != nil ? Theme.danger : (on ? Theme.warning : Color.secondary))
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(error.map { "Keep warm failed: \($0)" }
+              ?? (on ? "Kept warm: OllamaBar reloads it before Ollama unloads it. Click to stop."
+                     : "Keep warm: load it now and keep it loaded, so requests skip the cold start."))
+    }
+}
+
+/// How each model performs on this Mac over the last 7 days.
+private struct PerformanceSection: View {
+    @Environment(AppViewModel.self) var vm
+
+    var body: some View {
+        let rows = vm.usageStore.modelPerformance.prefix(6)
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    SectionLabel("Performance on this Mac")
+                    Spacer()
+                    Text("7 days, medians")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                }
+                HStack(spacing: 6) {
+                    Text("Model").frame(maxWidth: .infinity, alignment: .leading)
+                    Text("Output").frame(width: 58, alignment: .trailing)
+                    Text("1st token").frame(width: 58, alignment: .trailing)
+                    Text("Prompt").frame(width: 58, alignment: .trailing)
+                }
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(.tertiary)
+                Text("Output and prompt speeds are tokens per second. First token is the wait before a streamed reply starts.")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                ForEach(Array(rows)) { row in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(row.model)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Text(row.generationSpeed.map { String(format: "%.0f", $0) } ?? "—")
+                                .frame(width: 58, alignment: .trailing)
+                            Text(row.medianTTFTMs.map { Format.duration(ms: $0) } ?? "—")
+                                .frame(width: 58, alignment: .trailing)
+                            Text(row.prefillSpeed.map { String(format: "%.0f", $0) } ?? "—")
+                                .frame(width: 58, alignment: .trailing)
+                        }
+                        .font(.system(size: 11))
+                        .monospacedDigit()
+                        if row.coldLoads > 0 || row.truncations > 0 {
+                            HStack(spacing: 6) {
+                                Text("\(row.requests) requests")
+                                if row.coldLoads > 0 { Text("· \(row.coldLoads) cold loads") }
+                                if row.truncations > 0 {
+                                    Text("· \(row.truncations) likely truncated").foregroundStyle(Theme.danger)
+                                }
+                            }
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+            }
+            .card()
+        }
     }
 }
 

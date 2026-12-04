@@ -314,6 +314,70 @@ final class ProxyServerTests: XCTestCase {
         XCTAssertEqual(http?.value(forHTTPHeaderField: "Retry-After"), "60")
         XCTAssertTrue(String(data: data, encoding: .utf8)?.contains("tokens per minute") == true)
     }
+
+    func test_contextGuardRaisesNumCtxOnNativeRequests() async throws {
+        let mockServer = MockHTTPServer(port: 19457, responseBody: #"{"model":"m","done":true,"prompt_eval_count":1,"eval_count":1}"#)
+        try await mockServer.startAndWaitReady()
+        defer { mockServer.stop() }
+
+        let proxy = ProxyServer(port: 19458, targetURL: URL(string: "http://127.0.0.1:19457")!)
+        proxy.budgetSnapshot = BudgetSnapshot(dailyBudgetTokens: 0, todayTotalTokens: 0, budgetMode: .soft,
+                                              contextGuardTokens: 16_384, loadedContext: ["qwen3": 4096])
+        try await proxy.startAndWaitReady()
+        defer { proxy.stop() }
+
+        func post(_ body: String) async throws {
+            var req = URLRequest(url: URL(string: "http://127.0.0.1:19458/api/chat")!)
+            req.httpMethod = "POST"
+            req.httpBody = Data(body.utf8)
+            _ = try await session.data(for: req)
+        }
+
+        try await post(#"{"model":"qwen3","messages":[{"role":"user","content":"hi"}],"options":{"temperature":0.2}}"#)
+        let forwarded = mockServer.lastRequestJSON
+        let options = forwarded?["options"] as? [String: Any]
+        XCTAssertEqual(options?["num_ctx"] as? Int, 16_384)
+        XCTAssertEqual(options?["temperature"] as? Double, 0.2, "other options survive")
+        XCTAssertEqual(forwarded?["model"] as? String, "qwen3")
+
+        try await post(#"{"model":"qwen3","messages":[],"options":{"num_ctx":2048}}"#)
+        XCTAssertEqual((mockServer.lastRequestJSON?["options"] as? [String: Any])?["num_ctx"] as? Int, 2048,
+                       "a client that chose its own context size is left alone")
+    }
+
+    func test_streamedRequestRecordsTimeToFirstToken() async throws {
+        let mockServer = MockHTTPServer(port: 19459, responseBody: #"{"model":"m","done":true,"prompt_eval_count":1,"eval_count":1}"#)
+        try await mockServer.startAndWaitReady()
+        defer { mockServer.stop() }
+
+        let proxy = ProxyServer(port: 19460, targetURL: URL(string: "http://127.0.0.1:19459")!)
+        var records: [UsageRecord] = []
+        // In-flight counts arrive from network threads, possibly two at once.
+        let lock = NSLock()
+        var inFlight: [Int] = []
+        proxy.onRecord = { records.append($0) }
+        proxy.onInFlightChange = { count in lock.withLock { inFlight.append(count) } }
+        try await proxy.startAndWaitReady()
+        defer { proxy.stop() }
+
+        func post(_ body: String) async throws {
+            var req = URLRequest(url: URL(string: "http://127.0.0.1:19460/api/generate")!)
+            req.httpMethod = "POST"
+            req.httpBody = Data(body.utf8)
+            _ = try await session.data(for: req)
+        }
+        try await post(#"{"model":"m","prompt":"hi"}"#)
+        try await post(#"{"model":"m","prompt":"hi","stream":false}"#)
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        XCTAssertEqual(records.count, 2)
+        XCTAssertNotNil(records.first?.ttftMs, "native requests stream by default")
+        XCTAssertNil(records.last?.ttftMs, "a non-streamed reply has no first-token time")
+        let reported = lock.withLock { inFlight }
+        XCTAssertGreaterThanOrEqual(reported.max() ?? 0, 1)
+        XCTAssertTrue(reported.contains(0))
+        XCTAssertEqual(proxy.activeConnectionCount, 0, "every request has finished")
+    }
 }
 
 // MARK: - ProxyServer async start helper
@@ -343,10 +407,22 @@ final class MockHTTPServer {
     private let port: NWEndpoint.Port
     private let responseBody: String
     private var listener: NWListener?
+    private let lock = NSLock()
+    private var requests: [Data] = []
 
     init(port: NWEndpoint.Port, responseBody: String) {
         self.port = port
         self.responseBody = responseBody
+    }
+
+    /// Every request received so far, head and body, in arrival order.
+    var receivedRequests: [Data] { lock.withLock { requests } }
+
+    /// The JSON body of the most recent request.
+    var lastRequestJSON: [String: Any]? {
+        guard let raw = receivedRequests.last,
+              let end = raw.range(of: Data("\r\n\r\n".utf8)) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: raw[end.upperBound...])) as? [String: Any]
     }
 
     func startAndWaitReady() async throws {
@@ -354,12 +430,7 @@ final class MockHTTPServer {
         listener?.newConnectionHandler = { [weak self] conn in
             guard let self else { return }
             conn.start(queue: .global())
-            conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
-                guard data != nil else { return }
-                let body = self.responseBody
-                let http = "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
-                conn.send(content: http.data(using: .utf8), completion: .contentProcessed { _ in conn.cancel() })
-            }
+            self.receive(on: conn, buffer: Data())
         }
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             var resumed = false
@@ -374,4 +445,30 @@ final class MockHTTPServer {
     }
 
     func stop() { listener?.cancel() }
+
+    /// Reads until the whole request (head plus Content-Length bytes) arrived, then answers.
+    private func receive(on conn: NWConnection, buffer: Data) {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
+            guard let self else { return }
+            var buffer = buffer
+            if let data { buffer.append(data) }
+            guard Self.isComplete(buffer) || isComplete || error != nil else {
+                self.receive(on: conn, buffer: buffer)
+                return
+            }
+            self.lock.withLock { self.requests.append(buffer) }
+            let body = self.responseBody
+            let http = "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+            conn.send(content: http.data(using: .utf8), completion: .contentProcessed { _ in conn.cancel() })
+        }
+    }
+
+    private static func isComplete(_ data: Data) -> Bool {
+        guard let end = data.range(of: Data("\r\n\r\n".utf8)) else { return false }
+        let head = String(data: data[..<end.lowerBound], encoding: .utf8) ?? ""
+        let length = head.components(separatedBy: "\r\n")
+            .first { $0.lowercased().hasPrefix("content-length:") }
+            .flatMap { Int($0.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)) } ?? 0
+        return data.count - end.upperBound >= length
+    }
 }

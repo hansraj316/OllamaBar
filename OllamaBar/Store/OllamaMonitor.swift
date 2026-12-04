@@ -13,6 +13,13 @@ final class OllamaMonitor {
     private(set) var lastChecked: Date?
     private(set) var isRefreshing = false
     private(set) var unloadingModel: String?
+    /// Models to keep loaded; set from Settings.
+    var keepWarmModels: [String] = []
+    /// The model being loaded for keep-warm right now, if any.
+    private(set) var warmingModel: String?
+    /// Why a keep-warm model could not be loaded, by model name.
+    private(set) var warmErrors: [String: String] = [:]
+    @ObservationIgnored private var lastWarmAttempt: [String: Date] = [:]
 
     var baseURL: URL
 
@@ -58,6 +65,63 @@ final class OllamaMonitor {
         loadedModels = loaded?.models ?? []
         installedModels = (installed?.models ?? []).sorted { $0.name < $1.name }
         lastChecked = Date()
+        if isOnline { startWarmingIfNeeded() }
+    }
+
+    // MARK: - Context windows
+
+    /// Context window of a loaded model, matched on the normalised name.
+    func contextLength(for model: String) -> Int? {
+        let key = ModelName.normalize(model)
+        return loadedModels.first { ModelName.normalize($0.name) == key }?.contextLength
+    }
+
+    /// Context window per loaded model, keyed by normalised name.
+    var loadedContextByModel: [String: Int] {
+        var result: [String: Int] = [:]
+        for model in loadedModels {
+            if let length = model.contextLength { result[ModelName.normalize(model.name)] = length }
+        }
+        return result
+    }
+
+    // MARK: - Keep warm
+
+    /// Starts loading the next kept-warm model that is unloaded or about to unload. Runs in the
+    /// background with a long timeout, since loading a large model takes a while, and never
+    /// blocks polling.
+    private func startWarmingIfNeeded() {
+        guard warmingModel == nil,
+              let name = KeepWarmPlanner.modelsToWarm(keepWarm: keepWarmModels, loaded: loadedModels,
+                                                     lastAttempt: lastWarmAttempt).first
+        else { return }
+        lastWarmAttempt[name] = Date()
+        warmingModel = name
+        let base = baseURL
+        Task { [weak self] in
+            let error = await Self.load(model: name, base: base)
+            guard let self else { return }
+            self.warmingModel = nil
+            self.warmErrors[name] = error
+            await self.refresh()
+        }
+    }
+
+    /// Asks Ollama to load a model and keep it for 30 minutes: a generate request with no prompt.
+    /// Goes straight to Ollama, so it is never counted as usage. Returns an error message, or nil.
+    nonisolated private static func load(model: String, base: URL) async -> String? {
+        var request = URLRequest(url: base.appendingPathComponent("api/generate"))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 300
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["model": model, "keep_alive": "30m"])
+        do {
+            let (_, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else { return "No response from Ollama" }
+            return (200..<300).contains(http.statusCode) ? nil : "Ollama could not load it (HTTP \(http.statusCode))"
+        } catch {
+            return error.localizedDescription
+        }
     }
 
     /// Asks Ollama to evict a model from memory immediately (`keep_alive: 0`).

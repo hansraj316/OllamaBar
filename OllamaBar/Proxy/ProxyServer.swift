@@ -12,6 +12,8 @@ final class ProxyServer {
     var onBlocked: ((BlockEvent) -> Void)?
     var onError: ((ProxyError) -> Void)?
     var onReady: (() -> Void)?
+    /// Called with the number of requests in flight whenever it changes.
+    var onInFlightChange: ((Int) -> Void)?
 
     /// Written on the main actor, read by every new connection on the listener's queue. The lock
     /// matters now that the snapshot holds dictionaries: copying one while another thread
@@ -64,10 +66,18 @@ final class ProxyServer {
                 onBlocked: self.onBlocked
             )
             let key = ObjectIdentifier(connection)
-            self.connectionsLock.withLock { self.activeConnections[key] = connection }
+            let opened = self.connectionsLock.withLock { () -> Int in
+                self.activeConnections[key] = connection
+                return self.activeConnections.count
+            }
+            self.onInFlightChange?(opened)
             connection.onDone = { [weak self] in
                 guard let self else { return }
-                self.connectionsLock.withLock { _ = self.activeConnections.removeValue(forKey: key) }
+                let remaining = self.connectionsLock.withLock { () -> Int in
+                    _ = self.activeConnections.removeValue(forKey: key)
+                    return self.activeConnections.count
+                }
+                self.onInFlightChange?(remaining)
             }
             connection.start()
         }
