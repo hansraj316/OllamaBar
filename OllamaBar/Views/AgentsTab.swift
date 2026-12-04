@@ -50,9 +50,18 @@ private struct AgentRow: View {
     let isEditing: Bool
     let toggleEditing: () -> Void
 
+    /// Re-renders every few seconds so the last-minute rate ages out like the proxy's window does,
+    /// even when no new request arrives.
     var body: some View {
+        TimelineView(.periodic(from: .now, by: 5)) { context in
+            row(now: context.date)
+        }
+    }
+
+    @ViewBuilder
+    private func row(now: Date) -> some View {
         let today = vm.usageStore.rollup(in: .today).bySource[source]?.total ?? 0
-        let lastMinute = vm.usageStore.tokensBySource(since: Date().addingTimeInterval(-60))[source] ?? 0
+        let lastMinute = vm.usageStore.tokensBySource(since: now.addingTimeInterval(-60))[source] ?? 0
         let rule = vm.rule(for: source)
         let paused = vm.isPaused(source)
         let isAgent = vm.usageStore.namedAgents.contains(source)

@@ -114,6 +114,22 @@ final class AppViewModel {
         syncEdgeGauges()
         startSnapshotTimer()
         startUpdateChecks()
+        observeTimeZoneChanges()
+    }
+
+    /// Per-day totals are keyed by local midnight. When the time zone changes they are rebuilt
+    /// from the database, otherwise today's usage would vanish from the totals (and a hard
+    /// budget already reached would lift) until the next launch.
+    private func observeTimeZoneChanges() {
+        _ = NotificationCenter.default.addObserver(forName: .NSSystemTimeZoneDidChange, object: nil,
+                                               queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                NSTimeZone.resetSystemTimeZone()
+                tzset()
+                self?.usageStore.load()
+                self?.refreshBudgetSnapshot()
+            }
+        }
     }
 
     /// Per-minute limits depend on a rolling window, so the snapshot the proxy reads has to
@@ -134,9 +150,13 @@ final class AppViewModel {
             Task { @MainActor in
                 let record = await self.attachContextLength(record)
                 self.usageStore.append(record)
-                self.checkForRunaway(record)
                 self.refreshBudgetSnapshot()
             }
+        }
+
+        proxy.onAttempt = { [weak self] attempt in
+            guard let self else { return }
+            Task { @MainActor in self.checkForRunaway(attempt) }
         }
 
         proxy.onInFlightChange = { [weak self] count in
@@ -289,8 +309,13 @@ final class AppViewModel {
     /// last poll (it often loads during the request that used it).
     private func attachContextLength(_ record: UsageRecord) async -> UsageRecord {
         guard record.contextLength == nil, record.promptTokens > 0 else { return record }
-        if let length = monitor.contextLength(for: record.model) { return record.withContextLength(length) }
-        await monitor.refresh()
+        // A window read before the request finished may be stale: a request with a different
+        // `num_ctx` makes Ollama reload the model. Re-read `/api/ps` unless that already happened.
+        if let checked = monitor.loadedCheckedAt, checked >= record.timestamp,
+           let length = monitor.contextLength(for: record.model) {
+            return record.withContextLength(length)
+        }
+        await monitor.refreshLoadedModels()
         return record.withContextLength(monitor.contextLength(for: record.model))
     }
 
@@ -364,16 +389,17 @@ final class AppViewModel {
         }
     }
 
-    private func checkForRunaway(_ record: UsageRecord) {
+    private func checkForRunaway(_ attempt: RequestAttempt) {
         let action = settingsStore.settings.runawayAction
         guard action != .off,
-              let repeats = runawayMonitor.check(record, recent: usageStore.recent) else { return }
+              let repeats = runawayMonitor.observe(source: attempt.source, fingerprint: attempt.fingerprint,
+                                                   at: attempt.date) else { return }
         let pausing = action == .pause
-        if pausing { pause(record.source) }
-        runawayAlerts.insert(RunawayAlert(source: record.source, repeats: repeats, date: record.timestamp,
+        if pausing { pause(attempt.source) }
+        runawayAlerts.insert(RunawayAlert(source: attempt.source, repeats: repeats, date: attempt.date,
                                           paused: pausing), at: 0)
         if runawayAlerts.count > 20 { runawayAlerts.removeLast(runawayAlerts.count - 20) }
-        notifier.notifyRunaway(source: record.source, repeats: repeats, paused: pausing)
+        notifier.notifyRunaway(source: attempt.source, repeats: repeats, paused: pausing)
     }
 
     // MARK: - Notifications

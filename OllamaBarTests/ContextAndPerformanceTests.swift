@@ -148,6 +148,15 @@ final class PerformanceStoreTests: XCTestCase {
         XCTAssertEqual(store.todayTruncatedCount, 3)
     }
 
+    func test_modelPerformanceCoversOnlyTheLastSevenDays() {
+        // `recent` keeps at least 200 requests whatever their age, so old ones can be in it.
+        let old = UsageRecord(timestamp: Date().addingTimeInterval(-30 * 86_400), model: "old", clientApp: "curl",
+                              endpoint: "/api/chat", promptTokens: 10, evalTokens: 10, durationMs: 1000)
+        let store = UsageStore(records: [old, record(model: "new")])
+        XCTAssertEqual(store.recent.count, 2)
+        XCTAssertEqual(store.modelPerformance.map(\.model), ["new"])
+    }
+
     func test_modelPerformanceUsesMediansAndPrefersMeasuredSpeed() {
         let store = UsageStore(records: [
             record(model: "fast", evalNs: 1_000_000_000, ttft: 100),   // 100 tok/s

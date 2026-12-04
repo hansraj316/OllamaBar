@@ -38,6 +38,10 @@ final class NDJSONParser {
     private var evalNs: Int?
     /// Set once a terminal chunk has been seen; later lines are ignored.
     private var complete = false
+    /// Set once a chunk carried generated output (text, thinking or a tool call), as opposed to
+    /// stream metadata such as `response.created` or `message_start`. Time to first token is
+    /// measured to this point.
+    private(set) var sawContent = false
     private var pending = Data()
 
     private struct Usage: Decodable {
@@ -105,11 +109,42 @@ final class NDJSONParser {
     private struct Envelope: Decodable {
         let model: String?
         let usage: Usage?
-        private enum CodingKeys: String, CodingKey { case model, usage }
+        // Generated output: native `message`, and OpenAI `choices[].delta` / `choices[].message`.
+        let content: String?
+        let thinking: String?
+        let reasoning: String?
+        let hasToolCalls: Bool
+        private enum CodingKeys: String, CodingKey {
+            case model, usage, content, thinking, reasoning
+            case toolCalls = "tool_calls"
+        }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             model = c.lenient(String.self, .model)
             usage = c.lenient(Usage.self, .usage)
+            content = c.lenient(String.self, .content)
+            thinking = c.lenient(String.self, .thinking)
+            reasoning = c.lenient(String.self, .reasoning)
+            hasToolCalls = !((c.lenient([AnyDecodable].self, .toolCalls) ?? []).isEmpty)
+        }
+        var hasContent: Bool {
+            !(content ?? "").isEmpty || !(thinking ?? "").isEmpty || !(reasoning ?? "").isEmpty || hasToolCalls
+        }
+    }
+
+    /// Decodes and discards any JSON value, for arrays whose elements only need counting.
+    private struct AnyDecodable: Decodable {
+        init(from decoder: Decoder) throws {}
+    }
+
+    private struct Choice: Decodable {
+        let delta: Envelope?
+        let message: Envelope?
+        private enum CodingKeys: String, CodingKey { case delta, message }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            delta = c.lenient(Envelope.self, .delta)
+            message = c.lenient(Envelope.self, .message)
         }
     }
 
@@ -126,12 +161,16 @@ final class NDJSONParser {
         let usage: Usage?
         let message: Envelope?
         let response: Envelope?
+        /// Native `/api/generate` streams text in a string `response` and reasoning in `thinking`.
+        let responseText: String?
+        let thinking: String?
+        let choices: [Choice]?
         /// The body carries an `embeddings` array. Only its presence matters, so the
         /// (potentially large) vectors are never decoded.
         let hasEmbeddings: Bool
 
         private enum CodingKeys: String, CodingKey {
-            case done, type, model, usage, message, response, embeddings
+            case done, type, model, usage, message, response, embeddings, thinking, choices
             case promptEvalCount = "prompt_eval_count"
             case promptEvalCachedCount = "prompt_eval_cached_count"
             case evalCount = "eval_count"
@@ -154,7 +193,22 @@ final class NDJSONParser {
             usage = c.lenient(Usage.self, .usage)
             message = c.lenient(Envelope.self, .message)
             response = c.lenient(Envelope.self, .response)
+            responseText = c.lenient(String.self, .response)
+            thinking = c.lenient(String.self, .thinking)
+            choices = c.lenient([Choice].self, .choices)
             hasEmbeddings = c.contains(.embeddings)
+        }
+
+        /// Whether this chunk carries generated output rather than only metadata or counts.
+        var hasContent: Bool {
+            if !(responseText ?? "").isEmpty || !(thinking ?? "").isEmpty { return true }
+            if message?.hasContent == true { return true }
+            if choices?.contains(where: { $0.delta?.hasContent == true || $0.message?.hasContent == true }) == true {
+                return true
+            }
+            let kind = type ?? ""
+            // Anthropic text, thinking and tool input; OpenAI Responses `response.*.delta` events.
+            return kind == "content_block_delta" || (kind.hasPrefix("response.") && kind.hasSuffix(".delta"))
         }
     }
 
@@ -187,6 +241,7 @@ final class NDJSONParser {
     }
 
     private func apply(_ chunk: Chunk) {
+        if !sawContent, chunk.hasContent { sawContent = true }
         if model == nil, let name = chunk.model ?? chunk.message?.model ?? chunk.response?.model { model = name }
 
         if chunk.done == true {

@@ -15,6 +15,8 @@ struct RequestInfo: Equatable {
     var fingerprint: String?
     /// The request already sets `options.num_ctx`.
     var setsContextLength: Bool
+    /// The `options.num_ctx` the request sets, when it is a number.
+    var contextLength: Int? = nil
 }
 
 /// Reads agent identity from headers and a few facts from the JSON body. Never fails:
@@ -36,7 +38,8 @@ enum RequestInspector {
             stream: (json?["stream"] as? Bool) ?? streamsByDefault(path: cleanPath),
             estimatedPromptTokens: json.flatMap(estimatePromptTokens),
             fingerprint: body.isEmpty ? nil : fingerprint(of: body),
-            setsContextLength: options?["num_ctx"] != nil
+            setsContextLength: options?["num_ctx"] != nil,
+            contextLength: (options?["num_ctx"] as? NSNumber)?.intValue
         )
     }
 

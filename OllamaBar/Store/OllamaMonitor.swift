@@ -11,6 +11,8 @@ final class OllamaMonitor {
     private(set) var loadedModels: [LoadedModel] = []
     private(set) var installedModels: [InstalledModel] = []
     private(set) var lastChecked: Date?
+    /// When `loadedModels` was last read from `/api/ps`.
+    @ObservationIgnored private(set) var loadedCheckedAt: Date?
     private(set) var isRefreshing = false
     private(set) var unloadingModel: String?
     /// Models to keep loaded; set from Settings.
@@ -63,12 +65,22 @@ final class OllamaMonitor {
         isOnline = versionInfo != nil
         version = versionInfo?.version
         loadedModels = loaded?.models ?? []
+        loadedCheckedAt = Date()
         installedModels = (installed?.models ?? []).sorted { $0.name < $1.name }
         lastChecked = Date()
         if isOnline { startWarmingIfNeeded() }
     }
 
     // MARK: - Context windows
+
+    /// Re-reads only `/api/ps`. Cheap enough to run after a request to learn the window it ran
+    /// with, which can differ from the last poll when another client changed `num_ctx`.
+    func refreshLoadedModels() async {
+        let url = baseURL.appendingPathComponent("api/ps")
+        guard let loaded = await Self.fetch(OllamaModelList<LoadedModel>.self, from: url, session: session) else { return }
+        loadedModels = loaded.models
+        loadedCheckedAt = Date()
+    }
 
     /// Context window of a loaded model, matched on the normalised name.
     func contextLength(for model: String) -> Int? {

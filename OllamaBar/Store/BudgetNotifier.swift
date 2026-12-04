@@ -39,13 +39,21 @@ final class BudgetNotifier {
     /// Runaway alerts are on whenever runaway detection is, independent of budget alerts.
     func notifyRunaway(source: String, repeats: Int, paused: Bool) {
         guard isAvailable else { return }
-        requestAuthorization()
         post(title: paused ? "Paused \(source): it was stuck in a loop" : "\(source) looks stuck in a loop",
              body: "It sent the same request \(repeats) times in 2 minutes."
                 + (paused ? " Resume it from the Agents tab." : ""))
     }
 
+    /// Asks for permission if needed and posts once it is granted. Posting straight after asking
+    /// would drop the first notification while the permission prompt is still up.
     private func post(title: String, body: String) {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, _ in
+            guard granted else { return }
+            Self.deliver(title: title, body: body)
+        }
+    }
+
+    nonisolated private static func deliver(title: String, body: String) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body

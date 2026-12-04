@@ -53,6 +53,9 @@ final class RequestInspectorTests: XCTestCase {
     func test_inspect_notesAnExplicitContextLength() {
         let info = RequestInspector.inspect(headers: [], body: Data(#"{"model":"m","options":{"num_ctx":8192}}"#.utf8), path: "/api/chat")
         XCTAssertTrue(info.setsContextLength)
+        XCTAssertEqual(info.contextLength, 8192)
+        let none = RequestInspector.inspect(headers: [], body: Data(#"{"model":"m"}"#.utf8), path: "/api/chat")
+        XCTAssertNil(none.contextLength)
     }
 
     func test_estimate_countsMessageTextAndToolsButNotImages() {
@@ -139,21 +142,12 @@ final class BudgetDecisionTests: XCTestCase {
 }
 
 final class RunawayMonitorTests: XCTestCase {
-    private func request(_ source: String = "aditya", fingerprint: String? = "f1", secondsAgo: TimeInterval = 0,
-                         now: Date) -> UsageRecord {
-        UsageRecord(timestamp: now.addingTimeInterval(-secondsAgo), model: "m", clientApp: "curl",
-                    endpoint: "/api/chat", promptTokens: 1, evalTokens: 1, agent: source, fingerprint: fingerprint)
-    }
 
     func test_flagsTheFifthIdenticalRequestWithinTwoMinutes() {
         let now = Date()
         var monitor = RunawayMonitor()
-        var recent: [UsageRecord] = []
-        var results: [Int?] = []
-        for i in 0..<5 {
-            let r = request(secondsAgo: Double(40 - i * 10), now: now)
-            recent.append(r)
-            results.append(monitor.check(r, recent: recent))
+        let results = (0..<5).map { i in
+            monitor.observe(source: "aditya", fingerprint: "f1", at: now.addingTimeInterval(Double(i * 10)))
         }
         XCTAssertEqual(results, [nil, nil, nil, nil, 5])
     }
@@ -161,28 +155,30 @@ final class RunawayMonitorTests: XCTestCase {
     func test_ignoresVariedRequestsOtherSourcesAndOldRepeats() {
         let now = Date()
         var monitor = RunawayMonitor()
-        let recent = [
-            request(secondsAgo: 300, now: now), request(secondsAgo: 290, now: now),   // too old
-            request("other", now: now), request("other", now: now),                   // other source
-            request(fingerprint: "f2", now: now),                                       // different body
-            request(now: now), request(now: now)
-        ]
-        XCTAssertNil(monitor.check(recent.last!, recent: recent))
+        _ = monitor.observe(source: "aditya", fingerprint: "f1", at: now.addingTimeInterval(-300))   // too old
+        _ = monitor.observe(source: "aditya", fingerprint: "f1", at: now.addingTimeInterval(-290))
+        _ = monitor.observe(source: "other", fingerprint: "f1", at: now)                              // other source
+        _ = monitor.observe(source: "other", fingerprint: "f1", at: now)
+        _ = monitor.observe(source: "aditya", fingerprint: "f2", at: now)                             // different body
+        _ = monitor.observe(source: "aditya", fingerprint: "f1", at: now)
+        XCTAssertNil(monitor.observe(source: "aditya", fingerprint: "f1", at: now))
     }
 
     func test_staysQuietDuringCooldown() {
         let now = Date()
         var monitor = RunawayMonitor()
-        let recent = (0..<6).map { request(secondsAgo: Double(6 - $0), now: now) }
-        XCTAssertNotNil(monitor.check(recent[4], recent: Array(recent.prefix(5))))
-        XCTAssertNil(monitor.check(recent[5], recent: recent), "one alert per cooldown window")
+        for i in 0..<4 { _ = monitor.observe(source: "a", fingerprint: "f", at: now.addingTimeInterval(Double(i))) }
+        XCTAssertNotNil(monitor.observe(source: "a", fingerprint: "f", at: now.addingTimeInterval(4)))
+        XCTAssertNil(monitor.observe(source: "a", fingerprint: "f", at: now.addingTimeInterval(5)),
+                     "one alert per cooldown window")
+        for i in 606..<610 { _ = monitor.observe(source: "a", fingerprint: "f", at: now.addingTimeInterval(Double(i))) }
+        XCTAssertNotNil(monitor.observe(source: "a", fingerprint: "f", at: now.addingTimeInterval(610)),
+                        "alerts again once the cooldown is over and the loop continues")
     }
 
     func test_requestsWithoutFingerprintAreNeverFlagged() {
         var monitor = RunawayMonitor()
-        let now = Date()
-        let recent = (0..<10).map { _ in request(fingerprint: nil, now: now) }
-        XCTAssertNil(monitor.check(recent.last!, recent: recent))
+        for _ in 0..<10 { XCTAssertNil(monitor.observe(source: "a", fingerprint: nil)) }
     }
 }
 

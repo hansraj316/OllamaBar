@@ -400,9 +400,14 @@ final class UsageStore {
         var id: String { model }
     }
 
-    /// Per-model figures over the recent window (the last 7 days), busiest first.
-    var modelPerformance: [ModelPerformance] {
-        Dictionary(grouping: recent, by: \.model).map { model, records in
+    /// Per-model figures over the last 7 days, busiest first. `recent` can hold older requests
+    /// (it keeps at least `recentMinimum`), so they are filtered out here.
+    var modelPerformance: [ModelPerformance] { performance(now: Date()) }
+
+    func performance(now: Date) -> [ModelPerformance] {
+        let cutoff = now.addingTimeInterval(-Double(Self.recentDays) * 86_400)
+        let window = recent.filter { $0.timestamp >= cutoff }
+        return Dictionary(grouping: window, by: \.model).map { model, records in
             let measured = records.filter(\.hasMeasuredSpeed).compactMap(\.tokensPerSecond)
             let speeds = measured.isEmpty ? records.compactMap(\.tokensPerSecond) : measured
             return ModelPerformance(
