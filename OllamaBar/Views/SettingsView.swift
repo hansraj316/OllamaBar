@@ -109,9 +109,12 @@ struct SettingsView: View {
                     if let message = vm.exportMessage {
                         Text(message).font(.system(size: 10)).foregroundStyle(.secondary)
                     }
-                    Text("\(vm.usageStore.records.count.formatted()) requests stored locally in Application Support.")
+                    Text("\(vm.usageStore.storedRequestCount.formatted()) requests stored in a local database in Application Support.")
                         .font(.system(size: 10))
                         .foregroundStyle(.tertiary)
+                    if let error = vm.storageError {
+                        Text(error).font(.system(size: 10)).foregroundStyle(Theme.danger)
+                    }
                 }
             }
             .padding(14)

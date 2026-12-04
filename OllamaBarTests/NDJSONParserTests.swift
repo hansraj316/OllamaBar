@@ -241,6 +241,46 @@ final class NDJSONParserTests: XCTestCase {
         XCTAssertNil(parser.finalize())
     }
 
+    // MARK: - OpenAI Responses (/v1/responses)
+
+    func test_responses_nonStreamingBody() {
+        let parser = NDJSONParser()
+        parser.ingest(line: #"{"id":"resp_1","object":"response","model":"gpt-oss:20b","output":[{"type":"message","content":[{"type":"output_text","text":"hi"}]}],"usage":{"input_tokens":120,"input_tokens_details":{"cached_tokens":64},"output_tokens":30,"output_tokens_details":{"reasoning_tokens":12},"total_tokens":150}}"#)
+        let result = parser.finalize()
+        XCTAssertEqual(result?.model, "gpt-oss:20b")
+        XCTAssertEqual(result?.promptTokens, 120, "Responses input_tokens already includes cached tokens")
+        XCTAssertEqual(result?.cachedPromptTokens, 64)
+        XCTAssertEqual(result?.evalTokens, 30)
+    }
+
+    func test_responses_streamingCountsTheCompletedEvent() {
+        let parser = NDJSONParser()
+        let stream = """
+        event: response.created
+        data: {"type":"response.created","response":{"id":"resp_1","model":"gpt-oss:20b","status":"in_progress","usage":null}}
+
+        event: response.output_text.delta
+        data: {"type":"response.output_text.delta","item_id":"msg_1","delta":"Hi"}
+
+        event: response.completed
+        data: {"type":"response.completed","response":{"id":"resp_1","model":"gpt-oss:20b","status":"completed","usage":{"input_tokens":50,"input_tokens_details":{"cached_tokens":0},"output_tokens":9}}}
+
+        """
+        parser.ingest(data: Data(stream.utf8))
+        let result = parser.finalize()
+        XCTAssertEqual(result?.model, "gpt-oss:20b")
+        XCTAssertEqual(result?.promptTokens, 50)
+        XCTAssertEqual(result?.evalTokens, 9)
+        XCTAssertEqual(result?.cachedPromptTokens, 0)
+    }
+
+    func test_responses_streamWithoutCompletionRecordsNothing() {
+        let parser = NDJSONParser()
+        parser.ingest(line: #"data: {"type":"response.created","response":{"model":"m","usage":null}}"#)
+        parser.ingest(line: #"data: {"type":"response.output_text.delta","delta":"partial"}"#)
+        XCTAssertNil(parser.finalize())
+    }
+
     // MARK: - Embeddings
 
     func test_embed_countsInputTokensWithZeroOutput() {
@@ -315,6 +355,10 @@ final class NDJSONParserTests: XCTestCase {
         XCTAssertEqual(ClientAppParser.parse(userAgent: "Anthropic/Python 0.69.0"), "Anthropic SDK",
                        "the SDK must win over the generic Python match")
         XCTAssertEqual(ClientAppParser.parse(userAgent: "Anthropic/JS 0.65.0"), "Anthropic SDK")
+    }
+
+    func test_clientAppParser_recognizesCodex() {
+        XCTAssertEqual(ClientAppParser.parse(userAgent: "codex_cli_rs/0.46.0 (Mac OS 26.1.0; arm64) Apple_Terminal/464"), "Codex")
     }
 
     func test_clientAppParser_returnsUnknownForUnrecognized() {

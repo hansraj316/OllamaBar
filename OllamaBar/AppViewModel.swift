@@ -26,6 +26,8 @@ final class AppViewModel {
     var launchAtLogin = false
     var launchAtLoginError: String?
     var exportMessage: String?
+    /// Set when the usage database could not be opened; history is then kept in memory only.
+    var storageError: String?
     var isConfirmingReset = false
 
     enum BreakdownMode { case byModel, byApp }
@@ -61,7 +63,14 @@ final class AppViewModel {
 
     init() {
         let persistence = PersistenceManager()
-        let usage = UsageStore(persistence: persistence)
+        var database: UsageDatabase?
+        var databaseError: String?
+        do {
+            database = try UsageDatabase(url: persistence.databaseURL)
+        } catch {
+            databaseError = "\(error). Usage is kept in memory until OllamaBar restarts."
+        }
+        let usage = UsageStore(persistence: persistence, database: database)
         let settings = SettingsStore(persistence: persistence)
 
         self.usageStore = usage
@@ -72,6 +81,7 @@ final class AppViewModel {
         self.proxyServer = proxy
         self.monitor = OllamaMonitor(baseURL: target)
 
+        storageError = databaseError
         usage.load()
         refreshLaunchAtLogin()
         setupAndStartProxy(proxy)
@@ -252,8 +262,9 @@ final class AppViewModel {
         NSApp.activate(ignoringOtherApps: true)
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            try UsageExporter.data(usageStore.records, format: format).write(to: url, options: .atomic)
-            exportMessage = "Saved \(usageStore.records.count.formatted()) requests to \(url.lastPathComponent)"
+            let records = usageStore.exportRecords()
+            try UsageExporter.data(records, format: format).write(to: url, options: .atomic)
+            exportMessage = "Saved \(records.count.formatted()) requests to \(url.lastPathComponent)"
         } catch {
             exportMessage = "Export failed: \(error.localizedDescription)"
         }

@@ -20,6 +20,17 @@ struct UsageRecord: Identifiable, Codable, Equatable {
     let loadDurationNs: Int?
     let promptEvalDurationNs: Int?
     let evalDurationNs: Int?
+    /// The agent that sent the request, when it identified itself (an `ob-` API key or the
+    /// `X-OllamaBar-Agent` header). `nil` means it is attributed to `clientApp` alone.
+    let agent: String?
+    /// Time from receiving the request to the first byte of the response, for streamed requests.
+    let ttftMs: Int?
+    /// The context window of the loaded model when the request ran, from `/api/ps`.
+    let contextLength: Int?
+    /// A rough size of the prompt the client sent (text characters / 4), before Ollama saw it.
+    let estimatedPromptTokens: Int?
+    /// A short hash of the request body, used to spot an agent sending the same request in a loop.
+    let fingerprint: String?
 
     /// A model load at least this long means it was read from disk rather than already resident.
     static let coldLoadThresholdNs = 500_000_000
@@ -27,7 +38,9 @@ struct UsageRecord: Identifiable, Codable, Equatable {
     init(id: UUID = UUID(), timestamp: Date = Date(), model: String,
          clientApp: String, endpoint: String, promptTokens: Int, evalTokens: Int,
          durationMs: Int? = nil, cachedPromptTokens: Int? = nil,
-         loadDurationNs: Int? = nil, promptEvalDurationNs: Int? = nil, evalDurationNs: Int? = nil) {
+         loadDurationNs: Int? = nil, promptEvalDurationNs: Int? = nil, evalDurationNs: Int? = nil,
+         agent: String? = nil, ttftMs: Int? = nil, contextLength: Int? = nil,
+         estimatedPromptTokens: Int? = nil, fingerprint: String? = nil) {
         self.id = id; self.timestamp = timestamp; self.model = model
         self.clientApp = clientApp; self.endpoint = endpoint
         self.promptTokens = promptTokens; self.evalTokens = evalTokens
@@ -36,7 +49,15 @@ struct UsageRecord: Identifiable, Codable, Equatable {
         self.loadDurationNs = loadDurationNs
         self.promptEvalDurationNs = promptEvalDurationNs
         self.evalDurationNs = evalDurationNs
+        self.agent = agent
+        self.ttftMs = ttftMs
+        self.contextLength = contextLength
+        self.estimatedPromptTokens = estimatedPromptTokens
+        self.fingerprint = fingerprint
     }
+
+    /// Who the request is attributed to: the named agent, or else the client app.
+    var source: String { agent ?? clientApp }
 
     var totalTokens: Int { promptTokens + evalTokens }
 

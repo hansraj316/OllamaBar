@@ -1,55 +1,175 @@
 import Foundation
 import Observation
 
+/// Usage history and every aggregate the UI shows.
+///
+/// Only three things live in memory: the raw requests from the last `recentDays` days (and at
+/// least the newest `recentMinimum`), per-day totals for the last `dailyDays` days, and
+/// all-time totals. Everything else stays in the database, so memory and per-request cost no
+/// longer grow with history.
 @Observable
 @MainActor
 final class UsageStore {
-    private(set) var records: [UsageRecord]
-    private let persistence: PersistenceManager
+    /// Raw requests in the recent window, oldest first.
+    private(set) var recent: [UsageRecord]
+    /// Totals per local calendar day, keyed by start of day.
+    private(set) var daily: [Date: UsageRollup]
+    /// Totals across everything ever recorded, including requests older than the window.
+    private(set) var allTime: UsageRollup
 
-    init(records: [UsageRecord] = [], persistence: PersistenceManager = PersistenceManager()) {
-        self.records = records
+    static let recentDays = 7
+    static let recentMinimum = 200
+    static let dailyDays = 92
+
+    private let persistence: PersistenceManager
+    private let database: UsageDatabase?
+    @ObservationIgnored private var todayCache: (day: Date, count: Int, records: [UsageRecord])?
+
+    /// - Parameters:
+    ///   - records: Initial history. Used by tests and previews; the app passes none and calls `load()`.
+    ///   - database: Where requests are stored. `nil` keeps everything in memory only.
+    init(records: [UsageRecord] = [], persistence: PersistenceManager = PersistenceManager(),
+         database: UsageDatabase? = nil) {
+        let sorted = records.sorted { $0.timestamp < $1.timestamp }
+        let calendar = Calendar.current
+        var daily: [Date: UsageRollup] = [:]
+        var allTime = UsageRollup()
+        for record in sorted {
+            allTime.add(record)
+            daily[calendar.startOfDay(for: record.timestamp), default: UsageRollup()].add(record)
+        }
+        self.recent = sorted
+        self.daily = daily
+        self.allTime = allTime
         self.persistence = persistence
+        self.database = database
+    }
+
+    // MARK: - Storage
+
+    /// Loads history from the database, first importing a pre-4.0 `usage.json` if one is left.
+    func load() {
+        guard let database else { return }
+        importLegacyHistory(into: database)
+
+        let calendar = Calendar.current
+        let dayCutoff = calendar.date(byAdding: .day, value: -Self.dailyDays,
+                                      to: calendar.startOfDay(for: Date())) ?? .distantPast
+        var daily: [Date: UsageRollup] = [:]
+        var allTime = UsageRollup()
+        for row in database.rollups() {
+            let source = row.agent ?? row.clientApp
+            allTime.add(model: row.model, app: row.clientApp, source: source,
+                        prompt: row.promptTokens, eval: row.evalTokens, requests: row.requests)
+            if row.day >= dayCutoff {
+                daily[row.day, default: UsageRollup()].add(
+                    model: row.model, app: row.clientApp, source: source,
+                    prompt: row.promptTokens, eval: row.evalTokens, requests: row.requests)
+            }
+        }
+        self.daily = daily
+        self.allTime = allTime
+
+        let since = Date().addingTimeInterval(-Double(Self.recentDays) * 86_400)
+        recent = database.records(since: since, minimumCount: Self.recentMinimum)
+        todayCache = nil
+    }
+
+    /// Copies the records from a pre-4.0 `usage.json` into the database, then renames the file
+    /// so it is not imported again. Records already stored are skipped, so a retry is harmless.
+    private func importLegacyHistory(into database: UsageDatabase) {
+        guard let legacy = try? persistence.loadUsageRecords(), !legacy.isEmpty else { return }
+        do {
+            try database.insertAndWait(legacy)
+            persistence.archiveLegacyUsageRecords()
+        } catch {
+            // Leave usage.json where it is so the import is tried again next launch.
+        }
     }
 
     func append(_ record: UsageRecord) {
-        records.append(record)
-        try? persistence.saveUsageRecords(records)
+        if let last = recent.last, record.timestamp < last.timestamp {
+            // Requests finish out of order now and then; keep `recent` sorted.
+            recent.insert(record, at: firstRecentIndex(atOrAfter: record.timestamp))
+        } else {
+            recent.append(record)
+        }
+        allTime.add(record)
+        daily[Calendar.current.startOfDay(for: record.timestamp), default: UsageRollup()].add(record)
+        database?.insert(record)
+        pruneIfNeeded()
     }
 
     func reset() {
-        records = []
-        try? persistence.saveUsageRecords([])
+        recent = []
+        daily = [:]
+        allTime = UsageRollup()
+        todayCache = nil
+        database?.deleteAll()
     }
 
-    func load() {
-        records = (try? persistence.loadUsageRecords()) ?? []
+    /// Every stored request, oldest first, for export.
+    func exportRecords() -> [UsageRecord] {
+        guard let database else { return recent }
+        database.flush()
+        return database.allRecords()
+    }
+
+    /// Number of requests ever recorded.
+    var storedRequestCount: Int { allTime.requests }
+
+    /// Drops raw requests that fell out of the recent window, keeping at least `recentMinimum`.
+    private func pruneIfNeeded() {
+        let cutoff = Date().addingTimeInterval(-Double(Self.recentDays) * 86_400)
+        if recent.count > Self.recentMinimum, let first = recent.first, first.timestamp < cutoff {
+            let stale = firstRecentIndex(atOrAfter: cutoff)
+            let dropCount = min(stale, recent.count - Self.recentMinimum)
+            if dropCount > 0 {
+                recent.removeFirst(dropCount)
+                todayCache = nil
+            }
+        }
+        let calendar = Calendar.current
+        if let dayCutoff = calendar.date(byAdding: .day, value: -Self.dailyDays, to: calendar.startOfDay(for: Date())),
+           daily.keys.contains(where: { $0 < dayCutoff }) {
+            daily = daily.filter { $0.key >= dayCutoff }
+        }
+    }
+
+    /// Index of the first request in `recent` at or after `date`. `recent` is sorted oldest first.
+    private func firstRecentIndex(atOrAfter date: Date) -> Int {
+        var low = 0
+        var high = recent.count
+        while low < high {
+            let mid = (low + high) / 2
+            if recent[mid].timestamp < date { low = mid + 1 } else { high = mid }
+        }
+        return low
     }
 
     // MARK: - Ranges
 
-    func usage(in range: UsageRange) -> [UsageRecord] {
-        guard let start = range.startDate else { return records }
-        return records.filter { $0.timestamp >= start }
+    /// Totals for a range, from the per-day rollups (or all-time totals for `.all`).
+    func rollup(in range: UsageRange) -> UsageRollup {
+        guard let start = range.startDate else { return allTime }
+        var result = UsageRollup()
+        for (day, rollup) in daily where day >= start { result.merge(rollup) }
+        return result
     }
 
-    func totalTokens(in range: UsageRange) -> Int {
-        usage(in: range).reduce(0) { $0 + $1.totalTokens }
-    }
+    func totalTokens(in range: UsageRange) -> Int { rollup(in: range).totalTokens }
 
     /// Tokens used on the calendar day `daysAgo` days before today.
     func totalTokens(daysAgo: Int) -> Int {
-        let cal = Calendar.current
-        let today = cal.startOfDay(for: Date())
-        guard let start = cal.date(byAdding: .day, value: -daysAgo, to: today),
-              let end = cal.date(byAdding: .day, value: 1, to: start) else { return 0 }
-        return records.filter { $0.timestamp >= start && $0.timestamp < end }
-            .reduce(0) { $0 + $1.totalTokens }
+        let calendar = Calendar.current
+        guard let day = calendar.date(byAdding: .day, value: -daysAgo, to: calendar.startOfDay(for: Date()))
+        else { return 0 }
+        return daily[day]?.totalTokens ?? 0
     }
 
-    /// Tokens used since an arbitrary point in time.
+    /// Tokens used since a point inside the recent window.
     func tokens(since date: Date) -> Int {
-        records.filter { $0.timestamp >= date }.reduce(0) { $0 + $1.totalTokens }
+        recent[firstRecentIndex(atOrAfter: date)...].reduce(0) { $0 + $1.totalTokens }
     }
 
     /// Rolling last 60 minutes.
@@ -66,16 +186,23 @@ final class UsageStore {
     }
 
     // MARK: - Today
+
+    /// Today's raw requests, oldest first. Cached until `recent` changes or the day rolls over.
     var todayRecords: [UsageRecord] {
         let today = Calendar.current.startOfDay(for: Date())
-        let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: today)!
-        return records.filter { $0.timestamp >= today && $0.timestamp < tomorrow }
+        let count = recent.count
+        if let cache = todayCache, cache.day == today, cache.count == count { return cache.records }
+        let records = Array(recent[firstRecentIndex(atOrAfter: today)...])
+        todayCache = (today, count, records)
+        return records
     }
 
-    var todayPromptTokens: Int { todayRecords.reduce(0) { $0 + $1.promptTokens } }
-    var todayEvalTokens:   Int { todayRecords.reduce(0) { $0 + $1.evalTokens } }
-    var todayTotalTokens:  Int { todayPromptTokens + todayEvalTokens }
-    var todayRequestCount: Int { todayRecords.count }
+    private var todayRollup: UsageRollup { daily[Calendar.current.startOfDay(for: Date())] ?? UsageRollup() }
+
+    var todayPromptTokens: Int { todayRollup.promptTokens }
+    var todayEvalTokens:   Int { todayRollup.evalTokens }
+    var todayTotalTokens:  Int { todayRollup.totalTokens }
+    var todayRequestCount: Int { todayRollup.requests }
     var yesterdayTotalTokens: Int { totalTokens(daysAgo: 1) }
 
     /// Change versus yesterday as a fraction (0.25 = up 25%). `nil` when yesterday had no usage.
@@ -86,43 +213,35 @@ final class UsageStore {
     }
 
     // MARK: - All time
-    var allTimePromptTokens: Int { records.reduce(0) { $0 + $1.promptTokens } }
-    var allTimeEvalTokens:   Int { records.reduce(0) { $0 + $1.evalTokens } }
-    var allTimeTotalTokens:  Int { allTimePromptTokens + allTimeEvalTokens }
+    var allTimePromptTokens: Int { allTime.promptTokens }
+    var allTimeEvalTokens:   Int { allTime.evalTokens }
+    var allTimeTotalTokens:  Int { allTime.totalTokens }
 
     // MARK: - Breakdown
     var breakdownByModel: [(name: String, tokens: TokenPair)] { breakdownByModel(in: .all) }
     var breakdownByApp:   [(name: String, tokens: TokenPair)] { breakdownByApp(in: .all) }
 
     func breakdownByModel(in range: UsageRange) -> [(name: String, tokens: TokenPair)] {
-        breakdown(usage(in: range), by: \.model)
+        UsageRollup.sorted(rollup(in: range).byModel)
     }
 
     func breakdownByApp(in range: UsageRange) -> [(name: String, tokens: TokenPair)] {
-        breakdown(usage(in: range), by: \.clientApp)
+        UsageRollup.sorted(rollup(in: range).byApp)
+    }
+
+    /// By named agent, or by app for requests that named none.
+    func breakdownBySource(in range: UsageRange) -> [(name: String, tokens: TokenPair)] {
+        UsageRollup.sorted(rollup(in: range).bySource)
     }
 
     /// All-time tokens per model keyed on the normalised model name, for matching
     /// against Ollama's own model list.
     var tokensByNormalizedModel: [String: Int] {
         var dict: [String: Int] = [:]
-        for r in records {
-            dict[ModelName.normalize(r.model), default: 0] += r.totalTokens
+        for (model, pair) in allTime.byModel {
+            dict[ModelName.normalize(model), default: 0] += pair.total
         }
         return dict
-    }
-
-    private func breakdown(_ source: [UsageRecord],
-                           by keyPath: KeyPath<UsageRecord, String>) -> [(name: String, tokens: TokenPair)] {
-        var dict: [String: TokenPair] = [:]
-        for r in source {
-            let key = r[keyPath: keyPath]
-            let existing = dict[key] ?? TokenPair(prompt: 0, eval: 0)
-            dict[key] = TokenPair(prompt: existing.prompt + r.promptTokens,
-                                  eval: existing.eval + r.evalTokens)
-        }
-        return dict.map { (name: $0.key, tokens: $0.value) }
-            .sorted { $0.tokens.total > $1.tokens.total }
     }
 
     // MARK: - Daily trend
@@ -140,17 +259,10 @@ final class UsageStore {
         let cal = Calendar.current
         let today = cal.startOfDay(for: Date())
         guard days > 0, let start = cal.date(byAdding: .day, value: -(days - 1), to: today) else { return [] }
-        var buckets: [Date: TokenPair] = [:]
-        for r in records where r.timestamp >= start {
-            let day = cal.startOfDay(for: r.timestamp)
-            let existing = buckets[day] ?? TokenPair(prompt: 0, eval: 0)
-            buckets[day] = TokenPair(prompt: existing.prompt + r.promptTokens,
-                                     eval: existing.eval + r.evalTokens)
-        }
         return (0..<days).compactMap { offset -> DailyTotal? in
             guard let day = cal.date(byAdding: .day, value: offset, to: start) else { return nil }
-            let pair = buckets[day] ?? TokenPair(prompt: 0, eval: 0)
-            return DailyTotal(date: day, prompt: pair.prompt, eval: pair.eval)
+            let rollup = daily[day]
+            return DailyTotal(date: day, prompt: rollup?.promptTokens ?? 0, eval: rollup?.evalTokens ?? 0)
         }
     }
 
@@ -158,7 +270,7 @@ final class UsageStore {
 
     /// Most recent requests, newest first.
     func recentRecords(limit: Int) -> [UsageRecord] {
-        Array(records.suffix(limit).reversed())
+        Array(recent.suffix(limit).reversed())
     }
 
     /// Mean output speed across today's requests that recorded a duration.
@@ -218,9 +330,8 @@ final class UsageStore {
         let today = Calendar.current.startOfDay(for: Date())
         guard let cutoff = Calendar.current.date(byAdding: .day, value: -91, to: today) else { return [:] }
         var result: [Date: Int] = [:]
-        for r in records where r.timestamp >= cutoff {
-            let day = Calendar.current.startOfDay(for: r.timestamp)
-            result[day, default: 0] += r.promptTokens + r.evalTokens
+        for (day, rollup) in daily where day >= cutoff && rollup.totalTokens > 0 {
+            result[day] = rollup.totalTokens
         }
         return result
     }

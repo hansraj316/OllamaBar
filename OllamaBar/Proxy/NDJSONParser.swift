@@ -25,6 +25,9 @@ struct ParsedTokens {
 /// - Anthropic-compatible (`/v1/messages`): a single JSON body with `usage.input_tokens` /
 ///   `usage.output_tokens`, or an SSE stream where `message_start` carries the input count
 ///   and `message_delta` the cumulative output count.
+/// - OpenAI Responses (`/v1/responses`): a single JSON body with the same `input_tokens` /
+///   `output_tokens` names (cached count in `input_tokens_details`), or an SSE stream whose
+///   `response.completed` event carries the finished `response` with its `usage`.
 final class NDJSONParser {
     private var model: String?
     private var prompt: Int?
@@ -51,11 +54,13 @@ final class NDJSONParser {
         let promptTokens: Int?
         let completionTokens: Int?
         let promptTokensDetails: PromptDetails?
-        // Anthropic
+        // Anthropic and OpenAI Responses
         let inputTokens: Int?
         let outputTokens: Int?
         let cacheReadInputTokens: Int?
         let cacheCreationInputTokens: Int?
+        // OpenAI Responses: cached tokens are a subset of input_tokens, reported here
+        let inputTokensDetails: PromptDetails?
 
         private enum CodingKeys: String, CodingKey {
             case promptTokens = "prompt_tokens"
@@ -65,6 +70,7 @@ final class NDJSONParser {
             case outputTokens = "output_tokens"
             case cacheReadInputTokens = "cache_read_input_tokens"
             case cacheCreationInputTokens = "cache_creation_input_tokens"
+            case inputTokensDetails = "input_tokens_details"
         }
 
         init(from decoder: Decoder) throws {
@@ -76,22 +82,27 @@ final class NDJSONParser {
             outputTokens = c.lenient(Int.self, .outputTokens)
             cacheReadInputTokens = c.lenient(Int.self, .cacheReadInputTokens)
             cacheCreationInputTokens = c.lenient(Int.self, .cacheCreationInputTokens)
+            inputTokensDetails = c.lenient(PromptDetails.self, .inputTokensDetails)
         }
 
         var isOpenAI: Bool { promptTokens != nil || completionTokens != nil }
-        var isAnthropic: Bool { inputTokens != nil || outputTokens != nil }
+        /// Anthropic and OpenAI Responses both use `input_tokens` / `output_tokens`.
+        var isInputOutput: Bool { inputTokens != nil || outputTokens != nil }
 
         /// Anthropic reports cache reads and writes outside `input_tokens`. Folding them back in
         /// keeps "prompt tokens" meaning total input in every dialect, with cached a subset of it.
-        var anthropicTotalInput: Int? {
+        /// OpenAI Responses already counts cached tokens inside `input_tokens` and sends neither
+        /// cache field, so this is just `input_tokens` there.
+        var totalInput: Int? {
             guard let inputTokens else { return nil }
             return inputTokens + (cacheReadInputTokens ?? 0) + (cacheCreationInputTokens ?? 0)
         }
     }
 
-    /// The `message` object of an Anthropic `message_start` event. Native `/api/chat` chunks also
-    /// carry a `message` (role and content), which simply decodes with both fields absent.
-    private struct Message: Decodable {
+    /// A nested object that can carry the model and usage: the `message` of an Anthropic
+    /// `message_start` event, or the `response` of an OpenAI Responses event. Native `/api/chat`
+    /// chunks also carry a `message` (role and content), which decodes with both fields absent.
+    private struct Envelope: Decodable {
         let model: String?
         let usage: Usage?
         private enum CodingKeys: String, CodingKey { case model, usage }
@@ -113,13 +124,14 @@ final class NDJSONParser {
         let promptEvalDuration: Int?
         let evalDuration: Int?
         let usage: Usage?
-        let message: Message?
+        let message: Envelope?
+        let response: Envelope?
         /// The body carries an `embeddings` array. Only its presence matters, so the
         /// (potentially large) vectors are never decoded.
         let hasEmbeddings: Bool
 
         private enum CodingKeys: String, CodingKey {
-            case done, type, model, usage, message, embeddings
+            case done, type, model, usage, message, response, embeddings
             case promptEvalCount = "prompt_eval_count"
             case promptEvalCachedCount = "prompt_eval_cached_count"
             case evalCount = "eval_count"
@@ -140,7 +152,8 @@ final class NDJSONParser {
             promptEvalDuration = c.lenient(Int.self, .promptEvalDuration)
             evalDuration = c.lenient(Int.self, .evalDuration)
             usage = c.lenient(Usage.self, .usage)
-            message = c.lenient(Message.self, .message)
+            message = c.lenient(Envelope.self, .message)
+            response = c.lenient(Envelope.self, .response)
             hasEmbeddings = c.contains(.embeddings)
         }
     }
@@ -174,7 +187,7 @@ final class NDJSONParser {
     }
 
     private func apply(_ chunk: Chunk) {
-        if model == nil, let name = chunk.model ?? chunk.message?.model { model = name }
+        if model == nil, let name = chunk.model ?? chunk.message?.model ?? chunk.response?.model { model = name }
 
         if chunk.done == true {
             if let name = chunk.model { model = name }
@@ -201,12 +214,18 @@ final class NDJSONParser {
 
         switch chunk.type ?? "" {
         case "message_start":
-            if let usage = chunk.message?.usage { applyAnthropic(usage) }
+            if let usage = chunk.message?.usage { applyInputOutput(usage) }
             return
         case "message_delta":
-            if let usage = chunk.usage { applyAnthropic(usage) }
+            if let usage = chunk.usage { applyInputOutput(usage) }
             return
         case "message_stop":
+            complete = true
+            return
+        case "response.completed", "response.incomplete", "response.failed":
+            // The finished Responses stream repeats the whole response, usage included.
+            if let name = chunk.response?.model { model = name }
+            if let usage = chunk.response?.usage { applyInputOutput(usage) }
             complete = true
             return
         default:
@@ -222,18 +241,22 @@ final class NDJSONParser {
             eval = usage.completionTokens ?? 0
             cached = usage.promptTokensDetails?.cachedTokens
             complete = true
-        } else if usage.isAnthropic {
+        } else if usage.isInputOutput {
             if let name = chunk.model { model = name }
-            applyAnthropic(usage)
+            applyInputOutput(usage)
             complete = true
         }
     }
 
     /// Streaming Anthropic splits counts across events, so each one only overwrites what it carries.
     /// `message_delta` output counts are cumulative, so the last one wins.
-    private func applyAnthropic(_ usage: Usage) {
-        if let total = usage.anthropicTotalInput { prompt = total }
-        if let read = usage.cacheReadInputTokens { cached = read }
+    private func applyInputOutput(_ usage: Usage) {
+        if let total = usage.totalInput { prompt = total }
+        if let read = usage.cacheReadInputTokens {
+            cached = read
+        } else if let responsesCached = usage.inputTokensDetails?.cachedTokens {
+            cached = responsesCached
+        }
         if let output = usage.outputTokens { eval = output }
     }
 
@@ -269,6 +292,7 @@ enum ClientAppParser {
         ("cursor", "Cursor"),
         ("claude-cli", "Claude Code"), ("claude-code", "Claude Code"),
         ("anthropic", "Anthropic SDK"),
+        ("codex", "Codex"),
         ("open-webui", "Open WebUI"), ("openwebui", "Open WebUI"),
         ("cline", "Cline"),
         ("roo-code", "Roo Code"),

@@ -211,6 +211,36 @@ final class ProxyServerTests: XCTestCase {
         XCTAssertEqual(receivedRecord?.evalTokens, 0)
         XCTAssertEqual(receivedRecord?.endpoint, "/api/embed")
     }
+
+    func test_responsesStream_isRecorded() async throws {
+        let mockBody = """
+        event: response.created
+        data: {"type":"response.created","response":{"model":"gpt-oss:20b","usage":null}}
+
+        event: response.completed
+        data: {"type":"response.completed","response":{"model":"gpt-oss:20b","usage":{"input_tokens":33,"output_tokens":7}}}
+        """
+        let mockServer = MockHTTPServer(port: 19449, responseBody: mockBody)
+        try await mockServer.startAndWaitReady()
+        defer { mockServer.stop() }
+
+        let proxy = ProxyServer(port: 19450, targetURL: URL(string: "http://127.0.0.1:19449")!)
+        var receivedRecord: UsageRecord?
+        proxy.onRecord = { receivedRecord = $0 }
+        try await proxy.startAndWaitReady()
+        defer { proxy.stop() }
+
+        var req = URLRequest(url: URL(string: "http://127.0.0.1:19450/v1/responses")!)
+        req.httpMethod = "POST"
+        req.httpBody = #"{"model":"gpt-oss:20b","input":"hi","stream":true}"#.data(using: .utf8)
+        req.setValue("codex_cli_rs/0.46.0", forHTTPHeaderField: "User-Agent")
+        _ = try await session.data(for: req)
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        XCTAssertEqual(receivedRecord?.promptTokens, 33)
+        XCTAssertEqual(receivedRecord?.evalTokens, 7)
+        XCTAssertEqual(receivedRecord?.clientApp, "Codex")
+    }
 }
 
 // MARK: - ProxyServer async start helper
