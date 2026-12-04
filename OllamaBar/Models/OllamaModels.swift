@@ -21,6 +21,9 @@ struct LoadedModel: Decodable, Identifiable, Equatable {
     let sizeVRAM: Int64
     let expiresAt: Date?
     let details: OllamaModelDetails?
+    /// The context window the model was loaded with. Prompts longer than this are silently
+    /// truncated by Ollama.
+    let contextLength: Int?
 
     var id: String { name }
 
@@ -34,11 +37,13 @@ struct LoadedModel: Decodable, Identifiable, Equatable {
         case name, size, details
         case sizeVRAM = "size_vram"
         case expiresAt = "expires_at"
+        case contextLength = "context_length"
     }
 
-    init(name: String, size: Int64, sizeVRAM: Int64, expiresAt: Date?, details: OllamaModelDetails?) {
+    init(name: String, size: Int64, sizeVRAM: Int64, expiresAt: Date?, details: OllamaModelDetails?,
+         contextLength: Int? = nil) {
         self.name = name; self.size = size; self.sizeVRAM = sizeVRAM
-        self.expiresAt = expiresAt; self.details = details
+        self.expiresAt = expiresAt; self.details = details; self.contextLength = contextLength
     }
 
     init(from decoder: Decoder) throws {
@@ -48,6 +53,7 @@ struct LoadedModel: Decodable, Identifiable, Equatable {
         sizeVRAM = try c.decodeIfPresent(Int64.self, forKey: .sizeVRAM) ?? 0
         expiresAt = OllamaDate.parse(try c.decodeIfPresent(String.self, forKey: .expiresAt))
         details = try c.decodeIfPresent(OllamaModelDetails.self, forKey: .details)
+        contextLength = try? c.decodeIfPresent(Int.self, forKey: .contextLength)
     }
 }
 

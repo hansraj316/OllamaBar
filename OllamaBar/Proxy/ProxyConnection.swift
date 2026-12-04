@@ -24,6 +24,7 @@ final class ProxyConnection: NSObject {
     private var clientApp = "Unknown"
     private var requestInfo: RequestInfo?
     private var startedAt = Date()
+    private var firstByteAt: Date?
 
     private var session: URLSession?
     private var task: URLSessionDataTask?
@@ -121,7 +122,11 @@ final class ProxyConnection: NSObject {
             sendAndClose(status: 429, body: Self.errorBody(reason), retryAfter: retryAfter)
             return
         }
-        forward(body: body)
+        let loadedContext = info.model.flatMap { budgetSnapshot.loadedContext[ModelName.normalize($0)] }
+        let guarded = ContextGuard.apply(to: body, method: method, path: path,
+                                         guardTokens: budgetSnapshot.contextGuardTokens,
+                                         loadedContext: loadedContext)
+        forward(body: guarded ?? body)
     }
 
     private func parseHead(_ head: String) {
@@ -240,6 +245,7 @@ extension ProxyConnection: URLSessionDataDelegate {
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         guard !data.isEmpty else { return }
+        if firstByteAt == nil { firstByteAt = Date() }
         var chunk = Data(String(data.count, radix: 16).utf8)
         chunk.append(contentsOf: [0x0D, 0x0A])
         chunk.append(data)
@@ -262,6 +268,8 @@ extension ProxyConnection: URLSessionDataDelegate {
 
         if let tokens = parser.finalize() {
             let duration = Int(Date().timeIntervalSince(startedAt) * 1000)
+            // Time to first token only means something when the response was streamed.
+            let ttft = (requestInfo?.stream == true) ? firstByteAt.map { Int($0.timeIntervalSince(startedAt) * 1000) } : nil
             let record = UsageRecord(
                 model: tokens.model,
                 clientApp: clientApp,
@@ -274,6 +282,7 @@ extension ProxyConnection: URLSessionDataDelegate {
                 promptEvalDurationNs: tokens.promptEvalDurationNs,
                 evalDurationNs: tokens.evalDurationNs,
                 agent: requestInfo?.agent,
+                ttftMs: ttft,
                 estimatedPromptTokens: requestInfo?.estimatedPromptTokens,
                 fingerprint: requestInfo?.fingerprint
             )

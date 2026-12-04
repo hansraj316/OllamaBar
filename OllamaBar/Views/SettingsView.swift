@@ -62,6 +62,26 @@ struct SettingsView: View {
                         .foregroundStyle(.tertiary)
                 }
 
+                SettingsSection("Context window") {
+                    LabeledRow("Context guard") {
+                        Picker("", selection: Binding(
+                            get: { store.settings.contextGuardTokens },
+                            set: { vm.setContextGuard($0) }
+                        )) {
+                            Text("Off").tag(0)
+                            ForEach(AppViewModel.contextSizes, id: \.self) { size in
+                                Text(Format.context(size)).tag(size)
+                            }
+                        }
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(width: 110)
+                    }
+                    Text("Runs native-API requests (/api/chat, /api/generate) with at least this context window, so long prompts aren't silently cut off. Larger windows use more memory, and Ollama reloads the model once. For OpenAI- or Anthropic-API clients, set OLLAMA_CONTEXT_LENGTH where Ollama runs.")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                }
+
                 SettingsSection("Agents") {
                     LabeledRow("Stuck in a loop") {
                         Picker("", selection: $store.settings.runawayAction) {

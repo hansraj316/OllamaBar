@@ -128,6 +128,14 @@ private struct FooterView: View {
 
             Spacer()
 
+            if vm.inFlightRequests > 0 {
+                Label("\(vm.inFlightRequests) in flight", systemImage: "arrow.left.arrow.right")
+                    .font(.system(size: 11, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.output)
+                    .help("Requests passing through the proxy now. Most at once since launch: \(vm.peakInFlight).")
+            }
+
             if vm.blockedRequestCount > 0 {
                 Label("\(vm.blockedRequestCount) blocked", systemImage: "hand.raised.fill")
                     .font(.system(size: 11, weight: .medium))

@@ -33,6 +33,10 @@ struct Settings: Codable, Equatable {
     /// Sources whose generation requests are refused until resumed.
     var pausedSources: [String] = []
     var runawayAction: RunawayAction = .notify
+    /// Context window to run native-API requests with, so long prompts aren't truncated. 0 = off.
+    var contextGuardTokens: Int = 0
+    /// Models OllamaBar keeps loaded so requests skip the cold start.
+    var keepWarmModels: [String] = []
 
     init() {}
 
@@ -41,6 +45,7 @@ struct Settings: Codable, Equatable {
         case costPer1kInputTokens, costPer1kOutputTokens
         case notifyOnBudget, showTokensInMenuBar, showEdgeGauges
         case agentRules, pausedSources, runawayAction
+        case contextGuardTokens, keepWarmModels
     }
 
     /// Tolerant decoding: settings files written by older versions lack the newer keys,
@@ -60,5 +65,7 @@ struct Settings: Codable, Equatable {
         agentRules            = (try? c.decodeIfPresent([AgentRule].self, forKey: .agentRules)) ?? d.agentRules
         pausedSources         = (try? c.decodeIfPresent([String].self,  forKey: .pausedSources))  ?? d.pausedSources
         runawayAction         = (try? c.decodeIfPresent(RunawayAction.self, forKey: .runawayAction)) ?? d.runawayAction
+        contextGuardTokens    = (try? c.decodeIfPresent(Int.self,      forKey: .contextGuardTokens)) ?? d.contextGuardTokens
+        keepWarmModels        = (try? c.decodeIfPresent([String].self, forKey: .keepWarmModels))     ?? d.keepWarmModels
     }
 }

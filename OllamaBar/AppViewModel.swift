@@ -23,6 +23,9 @@ final class AppViewModel {
     var lastBlock: BlockEvent?
     /// Sources flagged as stuck in a loop, newest first.
     var runawayAlerts: [RunawayAlert] = []
+    /// Requests in flight through the proxy now, and the most at once since launch.
+    var inFlightRequests = 0
+    var peakInFlight = 0
 
     var selectedTab: Tab = .overview
     var breakdownMode: BreakdownMode = .byModel
@@ -99,6 +102,7 @@ final class AppViewModel {
         self.monitor = OllamaMonitor(baseURL: target)
 
         storageError = databaseError
+        monitor.keepWarmModels = settings.settings.keepWarmModels
         usage.load()
         refreshLaunchAtLogin()
         setupAndStartProxy(proxy)
@@ -123,9 +127,18 @@ final class AppViewModel {
         proxy.onRecord = { [weak self] record in
             guard let self else { return }
             Task { @MainActor in
+                let record = await self.attachContextLength(record)
                 self.usageStore.append(record)
                 self.checkForRunaway(record)
                 self.refreshBudgetSnapshot()
+            }
+        }
+
+        proxy.onInFlightChange = { [weak self] count in
+            guard let self else { return }
+            Task { @MainActor in
+                self.inFlightRequests = count
+                self.peakInFlight = max(self.peakInFlight, count)
             }
         }
 
@@ -179,7 +192,9 @@ final class AppViewModel {
             sourceToday: usageStore.rollup(in: .today).bySource.mapValues(\.total),
             sourceLastMinute: usageStore.tokensBySource(since: Date().addingTimeInterval(-60)),
             rules: Dictionary(s.agentRules.map { ($0.name, $0) }, uniquingKeysWith: { _, last in last }),
-            paused: Set(s.pausedSources)
+            paused: Set(s.pausedSources),
+            contextGuardTokens: s.contextGuardTokens,
+            loadedContext: monitor.loadedContextByModel
         )
         let budget = s.dailyBudgetTokens
         isBudgetWarning  = budget > 0 && today >= Int(Double(budget) * 0.8)
@@ -259,6 +274,44 @@ final class AppViewModel {
         monitor.baseURL = target
         setupAndStartProxy(newProxy)
         Task { await monitor.refresh() }
+    }
+
+    // MARK: - Context and performance
+
+    /// Attaches the loaded model's context window, asking Ollama once if the model is not in the
+    /// last poll (it often loads during the request that used it).
+    private func attachContextLength(_ record: UsageRecord) async -> UsageRecord {
+        guard record.contextLength == nil, record.promptTokens > 0 else { return record }
+        if let length = monitor.contextLength(for: record.model) { return record.withContextLength(length) }
+        await monitor.refresh()
+        return record.withContextLength(monitor.contextLength(for: record.model))
+    }
+
+    /// Standard context sizes offered for the guard.
+    static let contextSizes = [8_192, 16_384, 32_768, 65_536, 131_072]
+
+    /// The smallest standard size at least twice `contextLength`, for the one-click fix.
+    static func suggestedContext(above contextLength: Int) -> Int {
+        contextSizes.first { $0 >= contextLength * 2 } ?? contextSizes.last ?? 131_072
+    }
+
+    func setContextGuard(_ tokens: Int) {
+        settingsStore.settings.contextGuardTokens = max(0, tokens)
+        refreshBudgetSnapshot()
+    }
+
+    func isKeptWarm(_ model: String) -> Bool {
+        let key = ModelName.normalize(model)
+        return settingsStore.settings.keepWarmModels.contains { ModelName.normalize($0) == key }
+    }
+
+    func setKeepWarm(_ model: String, _ on: Bool) {
+        let key = ModelName.normalize(model)
+        var models = settingsStore.settings.keepWarmModels.filter { ModelName.normalize($0) != key }
+        if on { models.append(model) }
+        settingsStore.settings.keepWarmModels = models
+        monitor.keepWarmModels = models
+        if on { Task { await monitor.refresh() } }
     }
 
     // MARK: - Agents

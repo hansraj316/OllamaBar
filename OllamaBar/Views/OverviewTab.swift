@@ -4,6 +4,7 @@ struct OverviewTab: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 10) {
+                ContextAlarmCard()
                 HeroCard()
                 StatTiles()
                 TrendChartView()
@@ -119,6 +120,58 @@ struct UsageRow: View {
             .frame(height: 6)
             .animation(.snappy(duration: 0.35), value: fraction)
             Text(caption).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+        }
+    }
+}
+
+/// Shown when today's prompts were likely cut off because they didn't fit the context window.
+private struct ContextAlarmCard: View {
+    @Environment(AppViewModel.self) var vm
+
+    var body: some View {
+        let rows = vm.usageStore.todayTruncations
+        if let worst = rows.first {
+            let current = vm.settingsStore.settings.contextGuardTokens
+            let suggestion = AppViewModel.suggestedContext(above: worst.contextLength)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: "scissors")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(Theme.danger)
+                    Text("Prompts are being cut off")
+                        .font(.system(size: 13, weight: .semibold))
+                }
+                ForEach(rows.prefix(3)) { row in
+                    Text("\(row.source) → \(row.model): \(row.truncated) of \(row.requests) requests hit the \(Format.context(row.contextLength)) context limit.")
+                        .font(.system(size: 11.5))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text("Ollama silently drops the start of a prompt that doesn't fit the model's context window, and the client never knows.")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if current < suggestion {
+                    HStack(alignment: .center, spacing: 8) {
+                        Text("Larger windows use more memory; Ollama reloads the model once.")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.tertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Button("Raise to \(Format.context(suggestion))") { vm.setContextGuard(suggestion) }
+                            .controlSize(.small)
+                    }
+                } else {
+                    Text("Context guard is on at \(Format.context(current)) for native-API requests from now on. Clients on the OpenAI or Anthropic API need OLLAMA_CONTEXT_LENGTH set where Ollama runs.")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).fill(Theme.danger.opacity(0.12)))
+            .overlay(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
+                .strokeBorder(Theme.danger.opacity(0.35), lineWidth: 1))
         }
     }
 }

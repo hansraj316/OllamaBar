@@ -97,6 +97,11 @@ private struct ActivityRow: View {
                         Text("·")
                         Text("\(Format.percent(hit)) cached")
                     }
+                    if record.isLikelyTruncated {
+                        Text("·")
+                        Text("likely truncated").foregroundStyle(Theme.danger)
+                            .help("The prompt probably didn't fit the \(record.contextLength.map(Format.context) ?? "")-token context window.")
+                    }
                 }
                 .font(.system(size: 10))
                 .foregroundStyle(.tertiary)
@@ -155,6 +160,7 @@ private struct ActivityRow: View {
 
     private func speedText(ms: Int) -> String {
         var text = Format.duration(ms: ms)
+        if let ttft = record.ttftMs { text = "first token \(Format.duration(ms: ttft)) · " + text }
         if let rate = record.tokensPerSecond { text += " · " + Format.rate(rate) }
         return text
     }
