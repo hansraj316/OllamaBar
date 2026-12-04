@@ -128,6 +128,16 @@ private struct FooterView: View {
 
             Spacer()
 
+            if let update = vm.availableUpdate {
+                Button { vm.openAvailableUpdate() } label: {
+                    Label("\(update.version) available", systemImage: "arrow.down.circle.fill")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Theme.output)
+                }
+                .buttonStyle(.plain)
+                .help("Open the release page. With Homebrew: brew upgrade --cask ollamabar")
+            }
+
             if vm.inFlightRequests > 0 {
                 Label("\(vm.inFlightRequests) in flight", systemImage: "arrow.left.arrow.right")
                     .font(.system(size: 11, weight: .medium))

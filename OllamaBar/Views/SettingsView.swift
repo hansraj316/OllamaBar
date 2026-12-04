@@ -172,6 +172,13 @@ struct SettingsView: View {
                     Text("Rings show today's budget and each app's share of today's tokens. Drag the strip to move it.")
                         .font(.system(size: 10))
                         .foregroundStyle(.tertiary)
+                    Toggle("Check GitHub for new versions daily", isOn: Binding(
+                        get: { store.settings.checkForUpdates },
+                        set: { vm.setCheckForUpdates($0) }
+                    ))
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .font(.system(size: 11.5))
                 }
 
                 SettingsSection("Data") {

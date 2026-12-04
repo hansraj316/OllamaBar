@@ -20,6 +20,20 @@ jobs:
       run: brew install xcodegen
     - name: Generate Xcode project
       run: xcodegen generate
+    - name: Check the committed Xcode project is current
+      run: |
+        if ! git diff --quiet -- OllamaBar.xcodeproj; then
+          echo "::warning::OllamaBar.xcodeproj is out of date with project.yml. Run 'xcodegen generate' and commit it; the generated project is attached to this run as the 'xcodeproj' artifact."
+          git diff --stat -- OllamaBar.xcodeproj
+        fi
+    - name: Upload generated Xcode project
+      uses: actions/upload-artifact@v4
+      with:
+        name: xcodeproj
+        path: |
+          OllamaBar.xcodeproj
+          !OllamaBar.xcodeproj/**/xcuserdata/**
+        retention-days: 7
     - name: Build
       run: xcodebuild -scheme OllamaBar -configuration Debug build CODE_SIGNING_ALLOWED=NO
     - name: Run tests

@@ -1,5 +1,16 @@
-# Builds OllamaBar.app on a macOS runner, ad-hoc signs it, zips it, and publishes
-# a GitHub Release whenever a version tag (v*) is pushed. Can also be run by hand.
+# Builds OllamaBar.app on a macOS runner, signs it, zips it, and publishes a GitHub Release
+# whenever a version tag (v*) is pushed. Can also be run by hand.
+#
+# Signing: with the five Apple secrets below set, the app is signed with a Developer ID,
+# notarised and stapled, so it opens without a Gatekeeper warning. Without them it is
+# ad-hoc signed, as before.
+#   MACOS_CERTIFICATE_P12       base64 of the "Developer ID Application" .p12
+#   MACOS_CERTIFICATE_PASSWORD  password of that .p12
+#   APPLE_ID                    Apple ID email used for notarisation
+#   APPLE_TEAM_ID               10-character team ID
+#   APPLE_APP_PASSWORD          app-specific password for that Apple ID
+#
+# After publishing a stable release it bumps Casks/ollamabar.rb on the default branch.
 name: Release
 
 on:
@@ -8,7 +19,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to release, e.g. v3.0.0 (created on this commit if it does not exist)"
+        description: "Tag to release, e.g. v4.0.0 (created on this commit if it does not exist)"
         required: true
         type: string
 
@@ -37,13 +48,59 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
             build
 
-      - name: Ad-hoc sign and zip
+      - name: Sign, notarise and zip
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
+          set -euo pipefail
           APP=build/Build/Products/Release/OllamaBar.app
-          codesign --force --deep --sign - "$APP"
-          codesign --verify --verbose "$APP"
+          if [ -n "$MACOS_CERTIFICATE_P12" ] && [ -n "$APPLE_ID" ] && [ -n "$APPLE_TEAM_ID" ] && [ -n "$APPLE_APP_PASSWORD" ]; then
+            KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+            KEYCHAIN_PASSWORD="$(uuidgen)"
+            echo "$MACOS_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+            security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN"
+            security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+            security import "$RUNNER_TEMP/cert.p12" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+            rm -f "$RUNNER_TEMP/cert.p12"
+            security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+            security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+            IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN" | grep "Developer ID Application" | head -1 | awk -F'"' '{print $2}')
+            if [ -z "$IDENTITY" ]; then echo "::error::No Developer ID Application identity in the certificate"; exit 1; fi
+
+            codesign --force --deep --options runtime --timestamp \
+              --entitlements OllamaBar/OllamaBar.entitlements --sign "$IDENTITY" "$APP"
+            codesign --verify --strict --verbose=2 "$APP"
+
+            ditto -c -k --keepParent "$APP" notarize.zip
+            xcrun notarytool submit notarize.zip --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
+              --password "$APPLE_APP_PASSWORD" --wait --output-format json | tee notary.json
+            STATUS=$(jq -r .status notary.json)
+            if [ "$STATUS" != "Accepted" ]; then
+              echo "::error::Notarisation finished with status $STATUS"
+              xcrun notarytool log "$(jq -r .id notary.json)" --apple-id "$APPLE_ID" \
+                --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" || true
+              exit 1
+            fi
+            xcrun stapler staple "$APP"
+            spctl --assess --type execute --verbose "$APP"
+            rm -f notarize.zip
+            echo "Signed with Developer ID and notarised." >> "$GITHUB_STEP_SUMMARY"
+          else
+            codesign --force --deep --sign - "$APP"
+            codesign --verify --verbose "$APP"
+            echo "Ad-hoc signed (Apple signing secrets not set)." >> "$GITHUB_STEP_SUMMARY"
+          fi
           ditto -c -k --keepParent "$APP" OllamaBar.zip
           shasum -a 256 OllamaBar.zip | tee OllamaBar.zip.sha256
+
+      - name: Remove signing keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
 
       - name: Extract release notes from CHANGELOG
         id: notes
@@ -68,3 +125,22 @@ jobs:
           files: |
             OllamaBar.zip
             OllamaBar.zip.sha256
+
+      - name: Update Homebrew cask
+        # Stable versions only (no "-beta" style suffix).
+        if: ${{ !contains(env.RELEASE_TAG, '-') }}
+        continue-on-error: true
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          VERSION="${RELEASE_TAG#v}"
+          SHA=$(cut -d' ' -f1 OllamaBar.zip.sha256)
+          git fetch --depth 1 origin "$DEFAULT_BRANCH"
+          git checkout -B cask-bump FETCH_HEAD
+          sed -i '' -E "s/^  version \".*\"/  version \"$VERSION\"/; s/^  sha256 \".*\"/  sha256 \"$SHA\"/" Casks/ollamabar.rb
+          if git diff --quiet; then echo "Cask already at $VERSION"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "chore(brew): ollamabar $VERSION"
+          git push origin "HEAD:$DEFAULT_BRANCH"

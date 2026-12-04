@@ -74,6 +74,10 @@ final class AppViewModel {
     @ObservationIgnored private lazy var gaugeStrip = GaugeStripController()
     @ObservationIgnored private var runawayMonitor = RunawayMonitor()
     @ObservationIgnored private var snapshotTimer: Task<Void, Never>?
+    @ObservationIgnored private var updateTimer: Task<Void, Never>?
+
+    /// A newer release on GitHub, shown in the footer. `nil` when up to date or checks are off.
+    var availableUpdate: ReleaseInfo?
 
     var appVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
@@ -109,6 +113,7 @@ final class AppViewModel {
         monitor.startPolling()
         syncEdgeGauges()
         startSnapshotTimer()
+        startUpdateChecks()
     }
 
     /// Per-minute limits depend on a rolling window, so the snapshot the proxy reads has to
@@ -376,6 +381,41 @@ final class AppViewModel {
     func setNotifyOnBudget(_ enabled: Bool) {
         settingsStore.settings.notifyOnBudget = enabled
         if enabled { notifier.requestAuthorization() }
+    }
+
+    // MARK: - Updates
+
+    /// Checks shortly after launch, then once a day. Only for a real `.app`, so tests and
+    /// previews never touch the network.
+    private func startUpdateChecks() {
+        updateTimer?.cancel()
+        guard settingsStore.settings.checkForUpdates, canManageLoginItem else {
+            availableUpdate = nil
+            return
+        }
+        updateTimer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            while !Task.isCancelled {
+                await self?.checkForUpdates()
+                try? await Task.sleep(for: UpdateChecker.interval)
+            }
+        }
+    }
+
+    func checkForUpdates() async {
+        let release = await UpdateChecker.check(currentVersion: appVersion)
+        guard settingsStore.settings.checkForUpdates else { return }
+        availableUpdate = release
+    }
+
+    func setCheckForUpdates(_ enabled: Bool) {
+        settingsStore.settings.checkForUpdates = enabled
+        startUpdateChecks()
+    }
+
+    func openAvailableUpdate() {
+        guard let url = availableUpdate?.htmlURL else { return }
+        NSWorkspace.shared.open(url)
     }
 
     // MARK: - Launch at login
