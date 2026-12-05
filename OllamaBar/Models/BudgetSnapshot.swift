@@ -102,21 +102,23 @@ struct RunawayMonitor {
     /// After alerting about a source, stay quiet about it for this long.
     var cooldown: TimeInterval = 600
     private(set) var lastAlert: [String: Date] = [:]
+    /// Recent request attempts per source, oldest first, trimmed to `window`.
+    private var attempts: [String: [(fingerprint: String, at: Date)]] = [:]
 
-    /// Call after `record` was added to `recent` (sorted oldest first). Returns how many identical
-    /// requests the source sent within the window when that makes it a runaway and it is not in
-    /// its cooldown, otherwise `nil`.
-    mutating func check(_ record: UsageRecord, recent: [UsageRecord]) -> Int? {
-        guard let fingerprint = record.fingerprint else { return nil }
-        let since = record.timestamp.addingTimeInterval(-window)
-        var repeats = 0
-        for previous in recent.reversed() {
-            if previous.timestamp < since { break }
-            if previous.source == record.source && previous.fingerprint == fingerprint { repeats += 1 }
-        }
+    /// Call for every generation request the proxy forwards, whether or not it succeeds, so a
+    /// loop of failing retries (a missing model, a bad tool call) is caught too. Returns how many
+    /// identical requests the source sent within the window when that makes it a runaway and it
+    /// is not in its cooldown, otherwise `nil`.
+    mutating func observe(source: String, fingerprint: String?, at date: Date = Date()) -> Int? {
+        guard let fingerprint else { return nil }
+        let since = date.addingTimeInterval(-window)
+        var list = attempts[source, default: []].filter { $0.at >= since }
+        list.append((fingerprint: fingerprint, at: date))
+        attempts[source] = list
+        let repeats = list.filter { $0.fingerprint == fingerprint }.count
         guard repeats >= threshold else { return nil }
-        if let last = lastAlert[record.source], record.timestamp.timeIntervalSince(last) < cooldown { return nil }
-        lastAlert[record.source] = record.timestamp
+        if let last = lastAlert[source], date.timeIntervalSince(last) < cooldown { return nil }
+        lastAlert[source] = date
         return repeats
     }
 }

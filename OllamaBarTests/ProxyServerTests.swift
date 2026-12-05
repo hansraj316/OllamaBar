@@ -323,6 +323,8 @@ final class ProxyServerTests: XCTestCase {
         let proxy = ProxyServer(port: 19458, targetURL: URL(string: "http://127.0.0.1:19457")!)
         proxy.budgetSnapshot = BudgetSnapshot(dailyBudgetTokens: 0, todayTotalTokens: 0, budgetMode: .soft,
                                               contextGuardTokens: 16_384, loadedContext: ["qwen3": 4096])
+        var records: [UsageRecord] = []
+        proxy.onRecord = { records.append($0) }
         try await proxy.startAndWaitReady()
         defer { proxy.stop() }
 
@@ -343,10 +345,45 @@ final class ProxyServerTests: XCTestCase {
         try await post(#"{"model":"qwen3","messages":[],"options":{"num_ctx":2048}}"#)
         XCTAssertEqual((mockServer.lastRequestJSON?["options"] as? [String: Any])?["num_ctx"] as? Int, 2048,
                        "a client that chose its own context size is left alone")
+
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(records.map(\.contextLength), [16_384, 2048],
+                       "each record carries the window the request ran with, not the last poll's 4096")
+    }
+
+    func test_failedRetriesStillCountAsAttempts() async throws {
+        let mockServer = MockHTTPServer(port: 19464, responseBody: #"{"error":"model 'qwen9' not found"}"#)
+        try await mockServer.startAndWaitReady()
+        defer { mockServer.stop() }
+
+        let proxy = ProxyServer(port: 19465, targetURL: URL(string: "http://127.0.0.1:19464")!)
+        let lock = NSLock()
+        var attempts: [RequestAttempt] = []
+        var records: [UsageRecord] = []
+        proxy.onAttempt = { attempt in lock.withLock { attempts.append(attempt) } }
+        proxy.onRecord = { records.append($0) }
+        try await proxy.startAndWaitReady()
+        defer { proxy.stop() }
+
+        for _ in 0..<5 {
+            var req = URLRequest(url: URL(string: "http://127.0.0.1:19465/api/chat")!)
+            req.httpMethod = "POST"
+            req.setValue("ob-looper", forHTTPHeaderField: "x-api-key")
+            req.httpBody = Data(#"{"model":"qwen9","messages":[{"role":"user","content":"retry"}]}"#.utf8)
+            _ = try await session.data(for: req)
+        }
+        _ = try await session.data(from: URL(string: "http://127.0.0.1:19465/api/tags")!)
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        let seen = lock.withLock { attempts }
+        XCTAssertEqual(seen.count, 5, "generation requests only; /api/tags is not an attempt")
+        XCTAssertEqual(Set(seen.map(\.source)), ["looper"])
+        XCTAssertEqual(Set(seen.compactMap(\.fingerprint)).count, 1, "identical bodies share a fingerprint")
+        XCTAssertTrue(records.isEmpty, "errors carry no usage, so there is no record to rely on")
     }
 
     func test_streamedRequestRecordsTimeToFirstToken() async throws {
-        let mockServer = MockHTTPServer(port: 19459, responseBody: #"{"model":"m","done":true,"prompt_eval_count":1,"eval_count":1}"#)
+        let mockServer = MockHTTPServer(port: 19459, responseBody: #"{"model":"m","response":"hi","done":false}"# + "\n" + #"{"model":"m","done":true,"prompt_eval_count":1,"eval_count":1}"#)
         try await mockServer.startAndWaitReady()
         defer { mockServer.stop() }
 

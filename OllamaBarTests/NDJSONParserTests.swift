@@ -364,4 +364,34 @@ final class NDJSONParserTests: XCTestCase {
     func test_clientAppParser_returnsUnknownForUnrecognized() {
         XCTAssertEqual(ClientAppParser.parse(userAgent: "MyCustomApp/1.0"), "Unknown")
     }
+
+    // MARK: - First generated content (time to first token)
+
+    func test_metadataEventsAreNotContent() {
+        let parser = NDJSONParser()
+        parser.ingest(line: #"data: {"type":"response.created","response":{"model":"m"}}"#)
+        parser.ingest(line: #"data: {"type":"message_start","message":{"model":"m","content":[],"usage":{"input_tokens":3}}}"#)
+        parser.ingest(line: #"data: {"choices":[{"delta":{"role":"assistant"}}]}"#)
+        parser.ingest(line: #"{"model":"m","message":{"role":"assistant","content":""},"done":false}"#)
+        XCTAssertFalse(parser.sawContent)
+    }
+
+    func test_contentIsSeenInEveryDialect() {
+        let lines = [
+            #"{"model":"m","response":"Hi","done":false}"#,                                         // native generate
+            #"{"model":"m","thinking":"hmm","response":"","done":false}"#,                          // native thinking
+            #"{"model":"m","message":{"role":"assistant","content":"Hi"},"done":false}"#,           // native chat
+            #"{"model":"m","message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"f"}}]},"done":false}"#,
+            #"data: {"choices":[{"delta":{"content":"Hi"}}]}"#,                                    // OpenAI chat
+            #"data: {"choices":[{"delta":{"reasoning":"hmm"}}]}"#,
+            #"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Hi"}}"#,    // Anthropic
+            #"data: {"type":"response.output_text.delta","delta":"Hi"}"#                           // Responses
+        ]
+        for line in lines {
+            let parser = NDJSONParser()
+            parser.ingest(line: line)
+            XCTAssertTrue(parser.sawContent, line)
+        }
+    }
+
 }

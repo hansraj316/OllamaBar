@@ -7,9 +7,18 @@ struct BlockEvent: Equatable {
     let reason: String
 }
 
+/// A generation request the proxy let through, reported before Ollama answers so that failing
+/// requests count too.
+struct RequestAttempt: Equatable {
+    let source: String
+    let fingerprint: String?
+    var date = Date()
+}
+
 final class ProxyServer {
     var onRecord: ((UsageRecord) -> Void)?
     var onBlocked: ((BlockEvent) -> Void)?
+    var onAttempt: ((RequestAttempt) -> Void)?
     var onError: ((ProxyError) -> Void)?
     var onReady: (() -> Void)?
     /// Called with the number of requests in flight whenever it changes.
@@ -63,7 +72,8 @@ final class ProxyServer {
                 targetURL: self.targetURL,
                 budgetSnapshot: self.budgetSnapshot,
                 onRecord: self.onRecord,
-                onBlocked: self.onBlocked
+                onBlocked: self.onBlocked,
+                onAttempt: self.onAttempt
             )
             let key = ObjectIdentifier(connection)
             let opened = self.connectionsLock.withLock { () -> Int in

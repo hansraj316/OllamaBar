@@ -16,6 +16,7 @@ final class ProxyConnection: NSObject {
     private let budgetSnapshot: BudgetSnapshot
     private let onRecord: ((UsageRecord) -> Void)?
     private let onBlocked: ((BlockEvent) -> Void)?
+    private let onAttempt: ((RequestAttempt) -> Void)?
 
     private var accumulatedRequest = Data()
     private var method = "POST"
@@ -25,6 +26,8 @@ final class ProxyConnection: NSObject {
     private var requestInfo: RequestInfo?
     private var startedAt = Date()
     private var firstByteAt: Date?
+    /// The context window this request runs with, when the request itself decides it.
+    private var requestContext: Int?
 
     private var session: URLSession?
     private var task: URLSessionDataTask?
@@ -39,12 +42,14 @@ final class ProxyConnection: NSObject {
 
     init(connection: NWConnection, targetURL: URL,
          budgetSnapshot: BudgetSnapshot, onRecord: ((UsageRecord) -> Void)?,
-         onBlocked: ((BlockEvent) -> Void)? = nil) {
+         onBlocked: ((BlockEvent) -> Void)? = nil,
+         onAttempt: ((RequestAttempt) -> Void)? = nil) {
         self.connection = connection
         self.targetURL = targetURL
         self.budgetSnapshot = budgetSnapshot
         self.onRecord = onRecord
         self.onBlocked = onBlocked
+        self.onAttempt = onAttempt
         super.init()
     }
 
@@ -123,10 +128,22 @@ final class ProxyConnection: NSObject {
             sendAndClose(status: 429, body: Self.errorBody(reason), retryAfter: retryAfter)
             return
         }
+        if BudgetPolicy.isMetered(method: method, path: path) {
+            onAttempt?(RequestAttempt(source: source, fingerprint: info.fingerprint))
+        }
         let loadedContext = info.model.flatMap { budgetSnapshot.loadedContext[ModelName.normalize($0)] }
         let guarded = ContextGuard.apply(to: body, method: method, path: path,
                                          guardTokens: budgetSnapshot.contextGuardTokens,
                                          loadedContext: loadedContext)
+        // Only the native API takes `num_ctx`. When the client or the guard set it, that is the
+        // window Ollama runs this request with, even if the last poll saw a different one.
+        let cleanPath = path.split(separator: "?", maxSplits: 1).first.map(String.init) ?? path
+        if ContextGuard.paths.contains(cleanPath) {
+            requestContext = info.contextLength ?? (guarded != nil
+                ? ContextGuard.targetContext(guardTokens: budgetSnapshot.contextGuardTokens,
+                                             loadedContext: loadedContext)
+                : nil)
+        }
         forward(body: guarded ?? body)
     }
 
@@ -246,13 +263,15 @@ extension ProxyConnection: URLSessionDataDelegate {
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         guard !data.isEmpty else { return }
-        if firstByteAt == nil { firstByteAt = Date() }
         var chunk = Data(String(data.count, radix: 16).utf8)
         chunk.append(contentsOf: [0x0D, 0x0A])
         chunk.append(data)
         chunk.append(contentsOf: [0x0D, 0x0A])
         connection.send(content: chunk, completion: .idempotent)
         parser.ingest(data: data)
+        // Metadata events (`response.created`, `message_start`) can arrive well before the model
+        // produces anything, so the clock stops at the first chunk with generated output.
+        if firstByteAt == nil, parser.sawContent { firstByteAt = Date() }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
@@ -288,6 +307,7 @@ extension ProxyConnection: URLSessionDataDelegate {
                 evalDurationNs: tokens.evalDurationNs,
                 agent: requestInfo?.agent,
                 ttftMs: ttft,
+                contextLength: requestContext,
                 estimatedPromptTokens: requestInfo?.estimatedPromptTokens,
                 fingerprint: requestInfo?.fingerprint
             )
