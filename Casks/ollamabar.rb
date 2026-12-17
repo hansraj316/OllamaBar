@@ -3,8 +3,8 @@
 #   brew install --cask ollamabar
 # The release workflow updates version and sha256 on every release.
 cask "ollamabar" do
-  version "3.1.0"
-  sha256 "cb1d902af75b9a7a4733b76c5417384cfe1afc0e3eba2eefad77bf9fd316f36f"
+  version "4.0.0"
+  sha256 "40fc4db46d52a9ec4bdc5a94d26ada74cc72d279979159fc8ebc213f4015ea37"
 
   url "https://github.com/hansraj316/OllamaBar/releases/download/v#{version}/OllamaBar.zip"
   name "OllamaBar"
