@@ -1,6 +1,6 @@
 # Changelog
 
-## 4.0.0 — 2026-12-04
+## 4.0.0 — 2026-12-17
 
 OllamaBar now knows *who* is spending tokens, *where* they ran, and *when* a prompt was cut off — and it can stop a runaway agent before it burns a day's budget.
 
